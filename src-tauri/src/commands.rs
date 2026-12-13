@@ -1,0 +1,584 @@
+//! Tauri v2 IPC command handlers for SubCraft Desktop Studio.
+
+use crate::batch::{BatchRunOptions, BatchRunner};
+use crate::db::{BatchItem, Database, ProjectBundle, ProjectMeta, VersionMeta, VersionRecord};
+use crate::dialects::{list_dialects, DialectInfo};
+use crate::logs::{current_rss_mb, LogEntry, LogStore, TelemetrySnapshot};
+use crate::media::{extract_or_load_peaks, probe_media, MediaProbeInfo, DEFAULT_PEAKS_PER_SEC};
+use crate::models::{
+    delete_model_file, inspect_catalog, DownloadManager, ModelCatalogResponse, ModelDownloadEvent,
+};
+use crate::srt::{
+    cues_to_srt, cues_to_txt, cues_to_vtt, normalize_cues_for_youtube, parse_srt,
+    resolve_versioned_path, SubtitleCue,
+};
+use crate::whisper_engine::{
+    TranscribeEvent, TranscribeOptions, TranscriptionResult, WhisperEngine,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::ipc::{Channel, Response};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_notification::NotificationExt;
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub models_dir: PathBuf,
+    pub peaks_dir: PathBuf,
+    pub db: Arc<Database>,
+    pub whisper: Arc<WhisperEngine>,
+    pub downloads: Arc<DownloadManager>,
+    pub batch: Arc<BatchRunner>,
+    pub logs: Arc<LogStore>,
+    pub minimize_to_tray: AtomicBool,
+}
+
+fn allow_media_path(app: &AppHandle, path: &Path) {
+    let scope = app.asset_protocol_scope();
+    let _ = scope.allow_file(path);
+}
+
+#[tauri::command]
+pub fn get_dialects() -> Vec<DialectInfo> {
+    list_dialects()
+}
+
+#[tauri::command]
+pub fn list_models(state: State<'_, AppState>) -> ModelCatalogResponse {
+    let (loaded_id, _) = state.whisper.loaded_model_info();
+    inspect_catalog(&state.models_dir, loaded_id.as_deref())
+}
+
+#[tauri::command]
+pub async fn download_model(
+    model_id: String,
+    on_event: Channel<ModelDownloadEvent>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state
+        .logs
+        .log("Models", "INFO", format!("Starting download of '{model_id}'"));
+    let path = state
+        .downloads
+        .download_model(&model_id, &state.models_dir, on_event)
+        .await?;
+    state.logs.log(
+        "Models",
+        "SUCCESS",
+        format!("Downloaded '{model_id}' to {}", path.display()),
+    );
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn cancel_model_download(model_id: String, state: State<'_, AppState>) -> bool {
+    let cancelled = state.downloads.cancel(&model_id);
+    if cancelled {
+        state
+            .logs
+            .log("Models", "WARN", format!("Cancelled download of '{model_id}'"));
+    }
+    cancelled
+}
+
+#[tauri::command]
+pub fn delete_model(model_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let (loaded_id, _) = state.whisper.loaded_model_info();
+    if loaded_id.as_deref() == Some(model_id.as_str()) {
+        if !state.whisper.unload_model(&state.logs) {
+            return Err("لا يمكن حذف النموذج أثناء استخدامه في التفريغ".into());
+        }
+    }
+    delete_model_file(&state.models_dir, &model_id)?;
+    state
+        .logs
+        .log("Models", "INFO", format!("Deleted GGML model '{model_id}' from disk"));
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn probe_media_file(
+    app: AppHandle,
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<MediaProbeInfo, String> {
+    let p = PathBuf::from(&file_path);
+    allow_media_path(&app, &p);
+    let logs = Arc::clone(&state.logs);
+    tokio::task::spawn_blocking(move || {
+        let info = probe_media(&p)?;
+        logs.log(
+            "Media",
+            "INFO",
+            format!(
+                "Probed '{}' ({}, codec={}, video={})",
+                info.filename, info.duration_formatted, info.codec_name, info.has_video
+            ),
+        );
+        Ok(info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn allow_asset_file(app: AppHandle, file_path: String) -> bool {
+    let p = PathBuf::from(file_path);
+    if p.is_file() {
+        allow_media_path(&app, &p);
+        true
+    } else {
+        false
+    }
+}
+
+#[tauri::command]
+pub async fn get_waveform_peaks(
+    file_path: String,
+    peaks_per_sec: Option<u16>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let p = PathBuf::from(file_path);
+    let peaks_dir = state.peaks_dir.clone();
+    let pps = peaks_per_sec.unwrap_or(DEFAULT_PEAKS_PER_SEC);
+    let logs = Arc::clone(&state.logs);
+
+    let bytes = tokio::task::spawn_blocking(move || {
+        let t0 = std::time::Instant::now();
+        let data = extract_or_load_peaks(&p, &peaks_dir, pps)?;
+        logs.log(
+            "Waveform",
+            "INFO",
+            format!(
+                "Loaded waveform peaks ({} KB) in {}ms",
+                data.len() / 1024,
+                t0.elapsed().as_millis()
+            ),
+        );
+        Ok::<Vec<u8>, String>(data)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn transcribe_file_stream(
+    app: AppHandle,
+    options: TranscribeOptions,
+    notify_on_complete: Option<bool>,
+    on_event: Channel<TranscribeEvent>,
+    state: State<'_, AppState>,
+) -> Result<TranscriptionResult, String> {
+    let whisper = Arc::clone(&state.whisper);
+    let logs = Arc::clone(&state.logs);
+    let models_dir = state.models_dir.clone();
+    let should_notify = notify_on_complete.unwrap_or(true);
+
+    let result = tokio::task::spawn_blocking(move || {
+        whisper.transcribe_blocking(&options, &models_dir, &logs, move |ev| {
+            let _ = on_event.send(ev);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if should_notify && !result.cancelled {
+        let _ = app
+            .notification()
+            .builder()
+            .title("SubCraft")
+            .body(format!(
+                "اكتمل التفريغ ({} سطر في {:.1} ثانية)",
+                result.total_cues, result.elapsed_seconds
+            ))
+            .show();
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn cancel_transcription(state: State<'_, AppState>) {
+    state.whisper.request_cancel();
+}
+
+#[tauri::command]
+pub fn unload_whisper_model(state: State<'_, AppState>) -> bool {
+    state.whisper.unload_model(&state.logs)
+}
+
+#[tauri::command]
+pub fn set_auto_unload_minutes(minutes: u64, state: State<'_, AppState>) {
+    state.whisper.set_auto_unload_minutes(minutes);
+}
+
+#[tauri::command]
+pub fn set_minimize_to_tray(enabled: bool, state: State<'_, AppState>) {
+    state.minimize_to_tray.store(enabled, Ordering::SeqCst);
+}
+
+// -----------------------------------------------------------------------------
+// SQLite Projects, Versions & Settings
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_projects(limit: Option<usize>, state: State<'_, AppState>) -> Result<Vec<ProjectMeta>, String> {
+    state.db.list_projects(limit.unwrap_or(50))
+}
+
+#[tauri::command]
+pub fn load_project(
+    app: AppHandle,
+    project_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<ProjectBundle>, String> {
+    let bundle = state.db.load_project_bundle(&project_id)?;
+    if let Some(ref b) = bundle {
+        if let Some(ref mp) = b.project.media_path {
+            let p = Path::new(mp);
+            if p.is_file() {
+                allow_media_path(&app, p);
+            }
+        }
+    }
+    Ok(bundle)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProjectArgs {
+    pub title: String,
+    pub media_path: Option<String>,
+    pub media_filename: String,
+    pub media_duration: f64,
+    pub has_video: bool,
+    pub dialect_id: String,
+    pub model_id: String,
+}
+
+#[tauri::command]
+pub fn create_project(
+    app: AppHandle,
+    args: CreateProjectArgs,
+    state: State<'_, AppState>,
+) -> Result<ProjectMeta, String> {
+    if let Some(ref mp) = args.media_path {
+        allow_media_path(&app, Path::new(mp));
+    }
+    state.db.create_project(
+        &args.title,
+        args.media_path.as_deref(),
+        &args.media_filename,
+        args.media_duration,
+        args.has_video,
+        &args.dialect_id,
+        &args.model_id,
+    )
+}
+
+#[tauri::command]
+pub fn rename_project(
+    project_id: String,
+    title: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.db.rename_project(&project_id, &title)
+}
+
+#[tauri::command]
+pub fn delete_project(project_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.delete_project(&project_id)
+}
+
+#[tauri::command]
+pub fn update_project_media(
+    app: AppHandle,
+    project_id: String,
+    media_path: Option<String>,
+    media_filename: String,
+    media_duration: f64,
+    has_video: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(ref mp) = media_path {
+        allow_media_path(&app, Path::new(mp));
+    }
+    state.db.update_project_media(
+        &project_id,
+        media_path.as_deref(),
+        &media_filename,
+        media_duration,
+        has_video,
+    )
+}
+
+#[tauri::command]
+pub fn create_version(
+    project_id: String,
+    label: String,
+    dialect_id: String,
+    model_id: String,
+    cues: Vec<SubtitleCue>,
+    is_modified: bool,
+    state: State<'_, AppState>,
+) -> Result<VersionMeta, String> {
+    state
+        .db
+        .create_version(&project_id, &label, &dialect_id, &model_id, &cues, is_modified)
+}
+
+#[tauri::command]
+pub fn save_version_cues(
+    project_id: String,
+    version_id: String,
+    cues: Vec<SubtitleCue>,
+    is_modified: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .db
+        .save_version_cues(&project_id, &version_id, &cues, is_modified)
+}
+
+#[tauri::command]
+pub fn get_version(
+    version_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<VersionRecord>, String> {
+    state.db.get_version(&version_id)
+}
+
+#[tauri::command]
+pub fn delete_version(
+    project_id: String,
+    version_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    state.db.delete_version(&project_id, &version_id)
+}
+
+#[tauri::command]
+pub fn get_setting(key: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state.db.get_setting(&key)
+}
+
+#[tauri::command]
+pub fn set_setting(
+    key: String,
+    value_json: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.db.set_setting(&key, &value_json)
+}
+
+// -----------------------------------------------------------------------------
+// Subtitle Disk Export & Import
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDiskArgs {
+    pub dest_path: String,
+    pub format: String, // srt | vtt | txt
+    pub cues: Vec<SubtitleCue>,
+    pub use_rtl_mark: bool,
+    pub normalize_youtube: bool,
+    pub overwrite: bool,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDiskResult {
+    pub saved_path: String,
+    pub cue_count: usize,
+}
+
+#[tauri::command]
+pub fn export_subtitles_to_path(
+    args: ExportDiskArgs,
+    state: State<'_, AppState>,
+) -> Result<ExportDiskResult, String> {
+    let cues = if args.normalize_youtube {
+        normalize_cues_for_youtube(&args.cues, 0.8, true)
+    } else {
+        args.cues
+    };
+
+    let content = match args.format.to_lowercase().as_str() {
+        "srt" => cues_to_srt(&cues, args.use_rtl_mark),
+        "vtt" => cues_to_vtt(&cues, args.use_rtl_mark),
+        "txt" => cues_to_txt(&cues),
+        other => return Err(format!("تنسيق التصدير غير مدعوم: {other}")),
+    };
+
+    let target = resolve_versioned_path(Path::new(&args.dest_path), args.overwrite);
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&target, content.as_bytes())
+        .map_err(|e| format!("فشل حفظ الملف على القرص: {e}"))?;
+
+    let saved_path = target.to_string_lossy().to_string();
+    if let Some(ref pid) = args.project_id {
+        if args.format.eq_ignore_ascii_case("srt") {
+            let _ = state.db.update_project_export_path(pid, &saved_path);
+        }
+    }
+
+    state.logs.log(
+        "Export",
+        "SUCCESS",
+        format!(
+            "Saved {} cues ({}) to {}",
+            cues.len(),
+            args.format.to_uppercase(),
+            saved_path
+        ),
+    );
+
+    Ok(ExportDiskResult {
+        saved_path,
+        cue_count: cues.len(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedSrtResult {
+    pub filename: String,
+    pub file_path: String,
+    pub cues: Vec<SubtitleCue>,
+}
+
+#[tauri::command]
+pub fn import_srt_file(
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<ImportedSrtResult, String> {
+    let p = Path::new(&file_path);
+    let content =
+        std::fs::read_to_string(p).map_err(|e| format!("تعذر قراءة ملف SRT: {e}"))?;
+    let cues = parse_srt(&content);
+    let filename = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("subtitles.srt")
+        .to_string();
+    state.logs.log(
+        "Import",
+        "INFO",
+        format!("Imported {} cues from '{}'", cues.len(), filename),
+    );
+    Ok(ImportedSrtResult {
+        filename,
+        file_path,
+        cues,
+    })
+}
+
+// -----------------------------------------------------------------------------
+// Batch Queue Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_batch_items(state: State<'_, AppState>) -> Result<Vec<BatchItem>, String> {
+    state.db.list_batch_items()
+}
+
+#[tauri::command]
+pub fn get_batch_running(state: State<'_, AppState>) -> bool {
+    state.batch.is_running()
+}
+
+#[tauri::command]
+pub fn enqueue_batch_items(
+    paths: Vec<String>,
+    dialect_id: String,
+    model_id: String,
+    preset: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<BatchItem>, String> {
+    let added = state
+        .db
+        .enqueue_batch_items(&paths, &dialect_id, &model_id, &preset)?;
+    state.logs.log(
+        "Batch",
+        "INFO",
+        format!("Added {} file(s) to batch queue", added.len()),
+    );
+    Ok(added)
+}
+
+#[tauri::command]
+pub fn start_batch_queue(
+    app: AppHandle,
+    options: BatchRunOptions,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.batch.start(
+        app,
+        Arc::clone(&state.db),
+        Arc::clone(&state.whisper),
+        Arc::clone(&state.logs),
+        state.models_dir.clone(),
+        options,
+    )
+}
+
+#[tauri::command]
+pub fn stop_batch_queue(state: State<'_, AppState>) {
+    state.batch.request_stop(&state.whisper);
+}
+
+#[tauri::command]
+pub fn retry_batch_item(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.retry_batch_item(&id)
+}
+
+#[tauri::command]
+pub fn remove_batch_item(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.remove_batch_item(&id)
+}
+
+#[tauri::command]
+pub fn clear_finished_batch_items(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_finished_batch_items()
+}
+
+// -----------------------------------------------------------------------------
+// Logs & Telemetry
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_logs(
+    since_id: Option<u64>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Vec<LogEntry> {
+    state.logs.list(since_id.unwrap_or(0), limit.unwrap_or(250))
+}
+
+#[tauri::command]
+pub fn clear_logs(state: State<'_, AppState>) {
+    state.logs.clear();
+}
+
+#[tauri::command]
+pub fn get_telemetry(state: State<'_, AppState>) -> TelemetrySnapshot {
+    let (loaded_id, loaded_name) = state.whisper.loaded_model_info();
+    TelemetrySnapshot {
+        rss_mb: current_rss_mb(),
+        loaded_model_id: loaded_id,
+        loaded_model_name: loaded_name,
+        physical_cores: num_cpus::get_physical().max(1),
+        logical_cores: num_cpus::get().max(1),
+        last_rtf: state.whisper.last_rtf(),
+    }
+}

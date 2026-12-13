@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="55%" stop-color="#0d1b2a" />
+      <stop offset="100%" stop-color="#062825" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#5eead4" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Studio Squircle -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg)" />
+  <rect x="28" y="28" width="456" height="456" rx="104" fill="none" stroke="#1e293b" stroke-width="6" />
+
+  <!-- Subtle Inner Glow Ring -->
+  <rect x="44" y="44" width="424" height="424" rx="90" fill="none" stroke="url(#accent)" stroke-opacity="0.22" stroke-width="3" />
+
+  <!-- Precision Audio Waveform Bars -->
+  <g fill="url(#accent)">
+    <rect x="104" y="182" width="26" height="92" rx="13" opacity="0.7" />
+    <rect x="150" y="140" width="26" height="176" rx="13" opacity="0.88" />
+    <rect x="196" y="106" width="28" height="214" rx="14" />
+    <rect x="244" y="128" width="28" height="186" rx="14" />
+    <rect x="292" y="96" width="28" height="226" rx="14" />
+    <rect x="340" y="148" width="26" height="162" rx="13" opacity="0.88" />
+    <rect x="386" y="188" width="26" height="84" rx="13" opacity="0.7" />
+  </g>
+
+  <!-- Dual Subtitle Caption Bars -->
+  <rect x="108" y="346" width="296" height="26" rx="13" fill="url(#bar)" />
+  <rect x="158" y="388" width="196" height="22" rx="11" fill="#e2e8f0" opacity="0.88" />
+</svg>

@@ -1,0 +1,101 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { studio } from '../../lib/studio.svelte';
+  import { createVirtualList } from '../../lib/virtualizer.svelte';
+  import CueCard from './CueCard.svelte';
+
+  let scrollEl: HTMLDivElement | null = $state(null);
+
+  const virtualizer = createVirtualList({
+    getCount: () => studio.filteredIndices.length,
+    getScrollElement: () => scrollEl,
+    estimateSize: () => 118,
+    getItemKey: (index) => {
+      const cueIdx = studio.filteredIndices[index];
+      return studio.cues[cueIdx]?.uid ?? index;
+    },
+    overscan: 8,
+    gap: 8,
+  });
+
+  onMount(() => {
+    return virtualizer.mount();
+  });
+
+  $effect(() => {
+    const _len = studio.filteredIndices.length;
+    const _first = studio.filteredIndices[0];
+    const _last = studio.filteredIndices[_len - 1];
+    void _first;
+    void _last;
+    virtualizer.syncOptions();
+  });
+
+  $effect(() => {
+    const req = studio.scrollRequest;
+    if (!req) return;
+    virtualizer.scrollToIndex(req.index, { align: 'auto', behavior: 'auto' });
+  });
+
+  function measureRow(node: HTMLElement) {
+    virtualizer.measureElement(node);
+    return {
+      update() {
+        virtualizer.measureElement(node);
+      },
+    };
+  }
+</script>
+
+<div bind:this={scrollEl} class="flex-1 overflow-y-auto px-3 sm:px-4 py-3">
+  {#if studio.filteredIndices.length === 0}
+    <div class="max-w-4xl mx-auto py-16 text-center text-xs text-slate-400 space-y-2">
+      <div>
+        {studio.qcFilterOnly
+          ? studio.isEnglish
+            ? 'No cues with QC issues found.'
+            : 'لا توجد أسطر بها ملاحظات جودة.'
+          : studio.isEnglish
+            ? 'No cues match your search filter.'
+            : 'لا توجد أسطر تطابق البحث.'}
+      </div>
+      {#if studio.qcFilterOnly || studio.searchQuery}
+        <button
+          type="button"
+          onclick={() => {
+            studio.qcFilterOnly = false;
+            studio.setSearchQuery('');
+          }}
+          class="text-brand-500 font-bold hover:underline"
+        >
+          {studio.isEnglish ? 'Clear filters' : 'إلغاء التصفية'}
+        </button>
+      {/if}
+    </div>
+  {:else}
+    <div class="max-w-5xl mx-auto relative w-full" style="height: {virtualizer.totalSize}px;">
+      {#each virtualizer.items as vItem (vItem.key)}
+        {@const cueIdx = studio.filteredIndices[vItem.index]}
+        {@const cue = studio.cues[cueIdx]}
+        {#if cue}
+          <div
+            data-index={vItem.index}
+            use:measureRow
+            class="absolute top-0 start-0 end-0 will-change-transform [contain:layout_style]"
+            style="transform: translateY({vItem.start}px);"
+          >
+            <CueCard
+              {cue}
+              nextCue={studio.cues[cueIdx + 1]}
+              contentRev={studio.cuesContentRev}
+              isSelected={studio.selectedUid === cue.uid}
+              isActivePlayback={studio.activeUid === cue.uid && studio.isPlaying}
+              isEnglish={studio.isEnglish}
+              maxChars={studio.maxChars}
+            />
+          </div>
+        {/if}
+      {/each}
+    </div>
+  {/if}
+</div>

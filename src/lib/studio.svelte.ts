@@ -1,0 +1,2465 @@
+import { planFixOverlaps, summarizeQc, type QcSummary } from './qc';
+import { computeFindReplaceStats, filterCueIndices, planReplaceAll } from './search';
+import {
+  computeRangeShiftPreview,
+  findActiveCueIndex,
+  formatSeconds,
+  hydrateCue,
+  makeCueUid,
+  parseSrtToCues,
+  parseTime,
+  roundMs,
+  serializeCuesForStorage,
+  serializeCuesToSrt,
+} from './srt';
+import * as api from './tauri';
+import type {
+  ActiveTab,
+  BatchItem,
+  Cue,
+  DesktopConfig,
+  DialectInfo,
+  LeftRailTab,
+  LogEntry,
+  MediaProbeInfo,
+  ModelCatalogResponse,
+  ModelDownloadEvent,
+  ProjectMeta,
+  RangeShiftPreview,
+  SerializedCue,
+  SpeedPreset,
+  TelemetrySnapshot,
+  ToastItem,
+  VersionMeta,
+  VideoPreviewMode,
+  WaveformPeaksData,
+} from './types';
+import { cloneCueShallow, UndoHistory } from './undo';
+
+const FALLBACK_DIALECT: DialectInfo = {
+  id: 'egyptian',
+  name_ar: 'العامية المصرية',
+  name_en: 'Egyptian Arabic',
+  flag: '🇪🇬',
+  region: 'مصر',
+  initial_prompt: '',
+  keywords: [],
+};
+
+export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
+  selectedDialect: 'egyptian',
+  modelId: 'small-q5_1',
+  speedPreset: 'balanced',
+  customPrompt: '',
+  customPromptsByDialect: {},
+  extraKeywords: '',
+  maxChars: 42,
+  maxDuration: 5.0,
+  useRtlMark: true,
+  isEnglish: false,
+  isDark: true,
+  playbackSpeed: 1.0,
+  activeTab: 'visual',
+  cpuThreads: 4,
+  useVad: true,
+  autoUnloadMinutes: 5,
+  autoExportBatchSrt: true,
+  minimizeToTray: false,
+  notifyOnComplete: true,
+};
+
+const SETTINGS_KEY = 'desktop_config_v2';
+const ACTIVE_PROJECT_KEY = 'last_active_project_id';
+
+function basenameOf(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function stripExt(name: string): string {
+  return name.replace(/\.[^/.]+$/, '') || name;
+}
+
+function defaultExportPathFor(
+  mediaPath: string | null,
+  fallbackTitle: string,
+  ext: 'srt' | 'vtt' | 'txt'
+): string {
+  if (mediaPath) {
+    const cleaned = mediaPath.replace(/\.[^/.]+$/, '');
+    return `${cleaned}.${ext}`;
+  }
+  const stem = stripExt(fallbackTitle || 'subtitles');
+  return `${stem}.${ext}`;
+}
+
+export class StudioState {
+  // --- Window & Layout ---
+  isDark = $state(true);
+  isEnglish = $state(false);
+  isMaximized = $state(false);
+  leftRailOpen = $state(true);
+  leftRailTab = $state<LeftRailTab>('studio');
+  leftRailWidth = $state(308);
+  videoPreviewMode = $state<VideoPreviewMode>('docked');
+  videoPaneWidth = $state(360);
+  waveformHeight = $state(148);
+  logsDrawerOpen = $state(false);
+  logsDrawerHeight = $state(200);
+  dragOver = $state(false);
+
+  // --- Modals & Overlays ---
+  showSettingsModal = $state(false);
+  showModelManager = $state(false);
+  showCommandPalette = $state(false);
+  showShortcutsModal = $state(false);
+
+  // --- Floating Toast Notifications ---
+  toasts = $state<ToastItem[]>([]);
+  private toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  // --- Dialect, Model & Performance Configuration ---
+  dialects = $state<DialectInfo[]>([]);
+  modelsCatalog = $state<ModelCatalogResponse | null>(null);
+  downloadProgress = $state<Record<string, ModelDownloadEvent>>({});
+  selectedDialect = $state(DEFAULT_DESKTOP_CONFIG.selectedDialect);
+  modelId = $state(DEFAULT_DESKTOP_CONFIG.modelId);
+  speedPreset = $state<SpeedPreset>(DEFAULT_DESKTOP_CONFIG.speedPreset);
+  customPrompt = $state('');
+  customPromptsByDialect: Record<string, string> = {};
+  extraKeywords = $state('');
+  maxChars = $state(DEFAULT_DESKTOP_CONFIG.maxChars);
+  maxDuration = $state(DEFAULT_DESKTOP_CONFIG.maxDuration);
+  useRtlMark = $state(DEFAULT_DESKTOP_CONFIG.useRtlMark);
+  cpuThreads = $state(DEFAULT_DESKTOP_CONFIG.cpuThreads);
+  useVad = $state(DEFAULT_DESKTOP_CONFIG.useVad);
+  autoUnloadMinutes = $state(DEFAULT_DESKTOP_CONFIG.autoUnloadMinutes);
+  autoExportBatchSrt = $state(DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt);
+  minimizeToTray = $state(DEFAULT_DESKTOP_CONFIG.minimizeToTray);
+  notifyOnComplete = $state(DEFAULT_DESKTOP_CONFIG.notifyOnComplete);
+
+  // --- Projects & Versions (SQLite-backed) ---
+  projects = $state<ProjectMeta[]>([]);
+  activeProject = $state<ProjectMeta | null>(null);
+  versions = $state<VersionMeta[]>([]);
+  activeVersionId = $state<string | null>(null);
+  autoSaveFlash = $state(false);
+  hasUnsavedExport = $state(false);
+  private autoSaveFlashTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoSaveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAutoSaveModified = false;
+
+  // --- Zero-Copy Local Media & Waveform ---
+  mediaPath = $state<string | null>(null);
+  mediaUrl = $state('');
+  probedInfo = $state<MediaProbeInfo | null>(null);
+  hasVideo = $state(false);
+  waveformPeaks = $state.raw<WaveformPeaksData | null>(null);
+  waveformLoading = $state(false);
+  waveformZoom = $state(60); // pixels per second (10..260)
+  waveformAutoScroll = $state(true);
+
+  // --- Playback Engine (Single <video>/<audio> element) ---
+  mediaElement: HTMLMediaElement | null = null;
+  mediaReady = $state(false);
+  mediaError = $state(false);
+  isPlaying = $state(false);
+  currentTime = $state(0);
+  duration = $state(0);
+  volume = $state(1.0);
+  isMuted = $state(false);
+  playbackSpeed = $state(1.0);
+  loopSelectedCue = $state(false);
+  segmentEndStopTime: number | null = null;
+  pendingCueToPlay: Cue | null = null;
+  private rafId: number | null = null;
+
+  // --- Transcription State ---
+  isTranscribing = $state(false);
+  isStoppingTranscription = $state(false);
+  progressMsg = $state('');
+  progressPct = $state(0);
+  liveRtf = $state(0);
+
+  // --- Subtitle Cues ($state.raw for 5,000+ cues zero-Proxy perf) ---
+  cues = $state.raw<Cue[]>([]);
+  cuesContentRev = $state(0);
+  activeCueTextRev = $state(0);
+  findStatsRev = $state(0);
+  private uidToIndex = new Map<string, number>();
+  private activeCueTextTimer: ReturnType<typeof setTimeout> | null = null;
+  private findStatsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  rawSrtText = '';
+  rawSrtRev = $state(0);
+  rawSrtDirty = $state(false);
+  rawTextareaRef: HTMLTextAreaElement | null = null;
+  activeTab = $state<ActiveTab>('visual');
+
+  // --- Selection & Focus ---
+  selectedUid = $state<string | null>(null);
+  activeUid = $state<string | null>(null);
+  focusedCueUid = $state<string | null>(null);
+  scrollRequest = $state<{ index: number; token: number } | null>(null);
+  private scrollToken = 0;
+
+  // --- Undo / Redo ---
+  private undoHistory = new UndoHistory();
+  canUndo = $state(false);
+  canRedo = $state(false);
+
+  // --- Search, QC Filter, Find & Replace, Range Shift ---
+  searchQuery = $state('');
+  debouncedSearchQuery = $state('');
+  qcFilterOnly = $state(false);
+  private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  rangeFrom = $state('');
+  rangeTo = $state('');
+  rangeDelta = $state('');
+  rangeShiftMsg = $state('');
+  private rangeShiftTimer: ReturnType<typeof setTimeout> | null = null;
+
+  findReplaceOpen = $state(false);
+  findText = $state('');
+  debouncedFindText = $state('');
+  replaceText = $state('');
+  findCaseSensitive = $state(false);
+  findWholeWord = $state(false);
+  replaceFlashMsg = $state('');
+  findReplaceInputRef: HTMLInputElement | null = null;
+  private findDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private replaceFlashTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // --- Batch Queue ---
+  batchItems = $state<BatchItem[]>([]);
+  batchRunning = $state(false);
+  batchStopping = $state(false);
+  cancellingModels = $state<Record<string, boolean>>({});
+
+  // --- Logs & Telemetry ---
+  logs = $state.raw<LogEntry[]>([]);
+  telemetry = $state<TelemetrySnapshot>({
+    rss_mb: 0,
+    loaded_model_id: null,
+    loaded_model_name: null,
+    physical_cores: 4,
+    logical_cores: 8,
+    last_rtf: null,
+  });
+  private telemetryTimer: ReturnType<typeof setInterval> | null = null;
+  private unlisteners: Array<() => void> = [];
+
+  // ===========================================================================
+  // Derived Computations
+  // ===========================================================================
+
+  currentDialectObj = $derived.by<DialectInfo>(() => {
+    return this.dialects.find((d) => d.id === this.selectedDialect) || FALLBACK_DIALECT;
+  });
+
+  hasAnyWhisperModel = $derived.by<boolean>(() => {
+    return this.modelsCatalog?.hasAnyWhisperModel ?? false;
+  });
+
+  selectedModelStatus = $derived.by(() => {
+    return this.modelsCatalog?.models.find((m) => m.id === this.modelId) ?? null;
+  });
+
+  activeVersionObj = $derived.by<VersionMeta | null>(() => {
+    if (!this.activeVersionId) return null;
+    return this.versions.find((v) => v.id === this.activeVersionId) || null;
+  });
+
+  selectedCueIndex = $derived.by<number>(() => {
+    const _cues = this.cues;
+    void _cues;
+    const target = this.selectedUid || this.activeUid;
+    if (!target) return -1;
+    return this.findCueIndexByUid(target);
+  });
+
+  activeCueObj = $derived.by<Cue | null>(() => {
+    const _rev = this.cuesContentRev;
+    void _rev;
+    const idx = this.selectedCueIndex;
+    return idx !== -1 ? this.cues[idx] : null;
+  });
+
+  playbackCueObj = $derived.by<Cue | null>(() => {
+    const _rev = this.cuesContentRev;
+    void _rev;
+    if (!this.activeUid) return null;
+    const idx = this.findCueIndexByUid(this.activeUid);
+    return idx !== -1 ? this.cues[idx] : null;
+  });
+
+  activeCueDisplayText = $derived.by<string>(() => {
+    const _rev = this.activeCueTextRev;
+    void _rev;
+    const target = this.isPlaying ? this.playbackCueObj : this.activeCueObj;
+    return target?.text ?? '';
+  });
+
+  qcSummary = $derived.by<QcSummary>(() => {
+    const _rev = this.cuesContentRev;
+    const _txtRev = this.activeCueTextRev;
+    void _rev;
+    void _txtRev;
+    return summarizeQc(this.cues, this.maxChars);
+  });
+
+  filteredIndices = $derived.by<number[]>(() => {
+    const base = filterCueIndices(this.cues, this.debouncedSearchQuery);
+    if (!this.qcFilterOnly) return base;
+    const issueSet = this.qcSummary.issueIndexSet;
+    return base.filter((idx) => issueSet.has(idx));
+  });
+
+  findReplaceStats = $derived.by<{ matches: number; cues: number; label: string }>(() => {
+    const _rev = this.findStatsRev;
+    void _rev;
+    if (!this.findReplaceOpen || !this.debouncedFindText) {
+      return { matches: 0, cues: 0, label: '' };
+    }
+    const { matches, cues } = computeFindReplaceStats(
+      this.cues,
+      this.debouncedFindText,
+      this.findCaseSensitive,
+      this.findWholeWord
+    );
+    const label = this.isEnglish
+      ? `${matches} match${matches === 1 ? '' : 'es'} in ${cues} cue${cues === 1 ? '' : 's'}`
+      : `${matches} مطابقة في ${cues} سطر`;
+    return { matches, cues, label };
+  });
+
+  rangeShiftPreview = $derived.by<RangeShiftPreview>(() => {
+    const _rev = this.cuesContentRev;
+    void _rev;
+    return computeRangeShiftPreview(this.cues, this.rangeFrom, this.rangeTo, this.rangeDelta);
+  });
+
+  canTranscribe = $derived.by<boolean>(() => {
+    return Boolean(this.mediaPath) && !this.isTranscribing && !this.batchRunning;
+  });
+
+  isWorkspaceOpen = $derived.by<boolean>(() => {
+    return Boolean(this.activeProject || this.mediaPath || this.cues.length > 0);
+  });
+
+  pendingBatchCount = $derived.by<number>(() => {
+    return this.batchItems.filter((i) => i.status === 'pending' || i.status === 'running').length;
+  });
+
+  // ===========================================================================
+  // O(1) Cue Helpers
+  // ===========================================================================
+
+  private rebuildUidIndex(): void {
+    this.uidToIndex.clear();
+    const list = this.cues;
+    for (let i = 0; i < list.length; i++) {
+      this.uidToIndex.set(list[i].uid, i);
+    }
+  }
+
+  findCueIndexByUid(uid: string | null | undefined): number {
+    if (!uid) return -1;
+    const idx = this.uidToIndex.get(uid);
+    if (idx !== undefined && idx < this.cues.length && this.cues[idx].uid === uid) {
+      return idx;
+    }
+    const found = this.cues.findIndex((c) => c.uid === uid);
+    if (found !== -1) this.uidToIndex.set(uid, found);
+    return found;
+  }
+
+  private setCuesArray(next: Cue[]): void {
+    this.cues = next;
+    this.rebuildUidIndex();
+    this.cuesContentRev += 1;
+    this.activeCueTextRev += 1;
+    this.findStatsRev += 1;
+  }
+
+  private notifyCuesMutated(): void {
+    this.cuesContentRev += 1;
+    this.activeCueTextRev += 1;
+    this.findStatsRev += 1;
+  }
+
+  private setRawSrtProgrammatic(text: string): void {
+    this.rawSrtText = text;
+    this.rawSrtDirty = false;
+    this.rawSrtRev += 1;
+  }
+
+  private syncUndoFlags(): void {
+    this.canUndo = this.undoHistory.canUndo;
+    this.canRedo = this.undoHistory.canRedo;
+  }
+
+  // ===========================================================================
+  // Lifecycle & Initialization
+  // ===========================================================================
+
+  async init(): Promise<void> {
+    try {
+      this.isMaximized = await api.windowIsMaximized();
+    } catch {
+      // ignore outside desktop
+    }
+
+    // 1. Load persisted DesktopConfig from SQLite
+    await this.loadConfigFromDb();
+    this.applyThemeClass();
+    this.applyLanguageDir();
+
+    // 2. Load dialects, models catalog, projects, batch items, logs, telemetry in parallel
+    const [dialects, catalog, projects, batchItems, batchRunning, logs, telemetry] =
+      await Promise.all([
+        api.getDialects(),
+        api.listModels(),
+        api.listProjects(50),
+        api.listBatchItems(),
+        api.getBatchRunning(),
+        api.getLogs(0, 250),
+        api.getTelemetry(),
+      ]);
+
+    this.dialects = dialects;
+    this.modelsCatalog = catalog;
+    this.projects = projects;
+    this.batchItems = batchItems;
+    this.batchRunning = batchRunning;
+    this.logs = logs;
+    this.telemetry = telemetry;
+
+    if (!this.customPrompt) {
+      this.updatePromptForDialect(false);
+    }
+
+    // Ensure selected modelId exists in catalog (prefer downloaded model if current isn't)
+    const curModel = catalog.models.find((m) => m.id === this.modelId);
+    if (!curModel || (!curModel.downloaded && catalog.hasAnyWhisperModel)) {
+      const firstDownloaded = catalog.models.find((m) => m.downloaded);
+      if (firstDownloaded) {
+        this.modelId = firstDownloaded.id;
+      }
+    }
+
+    // Sync runtime Rust settings
+    await Promise.all([
+      api.setAutoUnloadMinutes(this.autoUnloadMinutes),
+      api.setMinimizeToTray(this.minimizeToTray),
+    ]);
+
+    // 3. Subscribe to Tauri real-time events & native drag-drop
+    const unLog = await api.onLogEntry((entry) => {
+      const next = this.logs.length >= 1000 ? [...this.logs.slice(-999), entry] : [...this.logs, entry];
+      this.logs = next;
+    });
+    const unBatch = await api.onBatchProgress((payload) => {
+      this.batchRunning = payload.running;
+      if (!payload.running) {
+        this.batchStopping = false;
+      }
+      this.batchItems = payload.items;
+    });
+    const unProjects = await api.onProjectsChanged(() => {
+      void this.refreshProjects();
+    });
+    const unDrop = await api.subscribeDragDrop({
+      onEnter: () => {
+        this.dragOver = true;
+      },
+      onLeave: () => {
+        this.dragOver = false;
+      },
+      onDrop: (paths) => {
+        void this.handleDroppedPaths(paths);
+      },
+    });
+    const unClose = await api.onWindowCloseRequested(async () => {
+      await this.flushActiveVersionToDb();
+    });
+
+    this.unlisteners.push(unLog, unBatch, unProjects, unDrop, unClose);
+
+    // 4. Poll lightweight process RSS telemetry every 4 seconds
+    this.telemetryTimer = setInterval(() => {
+      void this.refreshTelemetry();
+    }, 4000);
+
+    // 5. Restore last active project if one was open
+    try {
+      const lastIdJson = await api.getSetting(ACTIVE_PROJECT_KEY);
+      if (lastIdJson) {
+        const lastId = JSON.parse(lastIdJson) as string | null;
+        if (lastId && this.projects.some((p) => p.id === lastId)) {
+          await this.openProject(lastId);
+        }
+      }
+    } catch {
+      // stay on Welcome Dashboard
+    }
+  }
+
+  destroy(): void {
+    this.stopPlaybackRaf();
+    if (this.telemetryTimer) clearInterval(this.telemetryTimer);
+    for (const un of this.unlisteners) {
+      try {
+        un();
+      } catch {
+        // ignore
+      }
+    }
+    this.unlisteners = [];
+  }
+
+  // ===========================================================================
+  // Settings & Theme
+  // ===========================================================================
+
+  private async loadConfigFromDb(): Promise<void> {
+    try {
+      const raw = await api.getSetting(SETTINGS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<DesktopConfig>;
+      this.selectedDialect = parsed.selectedDialect ?? DEFAULT_DESKTOP_CONFIG.selectedDialect;
+      this.modelId = parsed.modelId ?? DEFAULT_DESKTOP_CONFIG.modelId;
+      this.speedPreset = parsed.speedPreset ?? DEFAULT_DESKTOP_CONFIG.speedPreset;
+      this.customPrompt = parsed.customPrompt ?? '';
+      this.customPromptsByDialect = parsed.customPromptsByDialect ?? {};
+      this.extraKeywords = parsed.extraKeywords ?? '';
+      this.maxChars = parsed.maxChars ?? DEFAULT_DESKTOP_CONFIG.maxChars;
+      this.maxDuration = parsed.maxDuration ?? DEFAULT_DESKTOP_CONFIG.maxDuration;
+      this.useRtlMark = parsed.useRtlMark ?? DEFAULT_DESKTOP_CONFIG.useRtlMark;
+      this.isEnglish = parsed.isEnglish ?? DEFAULT_DESKTOP_CONFIG.isEnglish;
+      this.isDark = parsed.isDark ?? DEFAULT_DESKTOP_CONFIG.isDark;
+      this.playbackSpeed = parsed.playbackSpeed ?? DEFAULT_DESKTOP_CONFIG.playbackSpeed;
+      this.activeTab = parsed.activeTab ?? DEFAULT_DESKTOP_CONFIG.activeTab;
+      this.cpuThreads = parsed.cpuThreads ?? DEFAULT_DESKTOP_CONFIG.cpuThreads;
+      this.useVad = parsed.useVad ?? DEFAULT_DESKTOP_CONFIG.useVad;
+      this.autoUnloadMinutes = parsed.autoUnloadMinutes ?? DEFAULT_DESKTOP_CONFIG.autoUnloadMinutes;
+      this.autoExportBatchSrt = parsed.autoExportBatchSrt ?? DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt;
+      this.minimizeToTray = parsed.minimizeToTray ?? DEFAULT_DESKTOP_CONFIG.minimizeToTray;
+      this.notifyOnComplete = parsed.notifyOnComplete ?? DEFAULT_DESKTOP_CONFIG.notifyOnComplete;
+    } catch (e) {
+      console.error('Failed to load desktop settings:', e);
+    }
+  }
+
+  persistConfig(): void {
+    const cfg: DesktopConfig = {
+      selectedDialect: this.selectedDialect,
+      modelId: this.modelId,
+      speedPreset: this.speedPreset,
+      customPrompt: this.customPrompt,
+      customPromptsByDialect: this.customPromptsByDialect,
+      extraKeywords: this.extraKeywords,
+      maxChars: this.maxChars,
+      maxDuration: this.maxDuration,
+      useRtlMark: this.useRtlMark,
+      isEnglish: this.isEnglish,
+      isDark: this.isDark,
+      playbackSpeed: this.playbackSpeed,
+      activeTab: this.activeTab,
+      cpuThreads: this.cpuThreads,
+      useVad: this.useVad,
+      autoUnloadMinutes: this.autoUnloadMinutes,
+      autoExportBatchSrt: this.autoExportBatchSrt,
+      minimizeToTray: this.minimizeToTray,
+      notifyOnComplete: this.notifyOnComplete,
+    };
+    void api.setSetting(SETTINGS_KEY, JSON.stringify(cfg));
+  }
+
+  private applyThemeClass(): void {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('dark', this.isDark);
+  }
+
+  private applyLanguageDir(): void {
+    if (typeof document === 'undefined') return;
+    document.documentElement.lang = this.isEnglish ? 'en' : 'ar';
+    document.documentElement.dir = this.isEnglish ? 'ltr' : 'rtl';
+  }
+
+  toggleTheme(): void {
+    this.isDark = !this.isDark;
+    this.applyThemeClass();
+    this.persistConfig();
+  }
+
+  toggleLanguage(): void {
+    this.isEnglish = !this.isEnglish;
+    this.applyLanguageDir();
+    this.persistConfig();
+  }
+
+  selectDialect(id: string): void {
+    this.selectedDialect = id;
+    this.updatePromptForDialect(false);
+    this.persistConfig();
+  }
+
+  setCustomPrompt(val: string): void {
+    this.customPrompt = val;
+    if (this.selectedDialect) {
+      this.customPromptsByDialect[this.selectedDialect] = val;
+    }
+    this.persistConfig();
+  }
+
+  updatePromptForDialect(forceDefault = false): void {
+    if (!forceDefault && this.customPromptsByDialect[this.selectedDialect]) {
+      this.customPrompt = this.customPromptsByDialect[this.selectedDialect];
+      return;
+    }
+    const d = this.dialects.find((x) => x.id === this.selectedDialect);
+    if (d) {
+      this.customPrompt = d.initial_prompt || '';
+    }
+  }
+
+  resetPromptToDialectDefault(): void {
+    delete this.customPromptsByDialect[this.selectedDialect];
+    this.updatePromptForDialect(true);
+    this.persistConfig();
+  }
+
+  setAutoUnload(minutes: number): void {
+    this.autoUnloadMinutes = minutes;
+    void api.setAutoUnloadMinutes(minutes);
+    this.persistConfig();
+  }
+
+  setMinimizeToTraySetting(enabled: boolean): void {
+    this.minimizeToTray = enabled;
+    void api.setMinimizeToTray(enabled);
+    this.persistConfig();
+  }
+
+  resetConfigToDefaults(): void {
+    this.selectedDialect = DEFAULT_DESKTOP_CONFIG.selectedDialect;
+    this.speedPreset = DEFAULT_DESKTOP_CONFIG.speedPreset;
+    this.customPromptsByDialect = {};
+    this.extraKeywords = '';
+    this.maxChars = DEFAULT_DESKTOP_CONFIG.maxChars;
+    this.maxDuration = DEFAULT_DESKTOP_CONFIG.maxDuration;
+    this.useRtlMark = DEFAULT_DESKTOP_CONFIG.useRtlMark;
+    this.playbackSpeed = 1.0;
+    this.cpuThreads = Math.min(4, this.telemetry.physical_cores || 4);
+    this.useVad = true;
+    this.autoUnloadMinutes = 5;
+    if (this.mediaElement) this.mediaElement.playbackRate = 1.0;
+    this.updatePromptForDialect(true);
+    void api.setAutoUnloadMinutes(5);
+    this.persistConfig();
+    this.pushToast('info', this.isEnglish ? 'Settings reset to defaults' : 'تم استعادة الإعدادات الافتراضية');
+  }
+
+  // ===========================================================================
+  // Toasts
+  // ===========================================================================
+
+  pushToast(
+    kind: ToastItem['kind'],
+    title: string,
+    opts: { detail?: string; actionLabel?: string; onAction?: () => void; durationMs?: number } = {}
+  ): void {
+    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const toast: ToastItem = {
+      id,
+      kind,
+      title,
+      detail: opts.detail,
+      actionLabel: opts.actionLabel,
+      onAction: opts.onAction,
+    };
+    this.toasts = [...this.toasts.slice(-4), toast];
+    const ms = opts.durationMs ?? (kind === 'error' ? 7000 : 4200);
+    if (ms > 0) {
+      const timer = setTimeout(() => this.dismissToast(id), ms);
+      this.toastTimers.set(id, timer);
+    }
+  }
+
+  dismissToast(id: string): void {
+    const t = this.toastTimers.get(id);
+    if (t) {
+      clearTimeout(t);
+      this.toastTimers.delete(id);
+    }
+    this.toasts = this.toasts.filter((x) => x.id !== id);
+  }
+
+  // ===========================================================================
+  // Frameless Window Controls
+  // ===========================================================================
+
+  async minimizeWindow(): Promise<void> {
+    await api.windowMinimize();
+  }
+
+  async toggleMaximizeWindow(): Promise<void> {
+    this.isMaximized = await api.windowToggleMaximize();
+  }
+
+  async closeWindow(): Promise<void> {
+    await this.flushActiveVersionToDb();
+    await api.windowClose();
+  }
+
+  // ===========================================================================
+  // Models & RAM Telemetry
+  // ===========================================================================
+
+  async refreshModels(): Promise<void> {
+    this.modelsCatalog = await api.listModels();
+    await this.refreshTelemetry();
+  }
+
+  async refreshTelemetry(): Promise<void> {
+    try {
+      this.telemetry = await api.getTelemetry();
+    } catch {
+      // ignore
+    }
+  }
+
+  async downloadModel(modelId: string): Promise<void> {
+    try {
+      await api.downloadModel(modelId, (ev) => {
+        this.downloadProgress = { ...this.downloadProgress, [modelId]: ev };
+      });
+      const next = { ...this.downloadProgress };
+      delete next[modelId];
+      this.downloadProgress = next;
+      const nextCancel = { ...this.cancellingModels };
+      delete nextCancel[modelId];
+      this.cancellingModels = nextCancel;
+      await this.refreshModels();
+
+      // Auto-select the newly downloaded whisper model if user had none ready
+      if (modelId !== 'silero-vad') {
+        const cur = this.modelsCatalog?.models.find((m) => m.id === this.modelId);
+        if (!cur || !cur.downloaded) {
+          this.modelId = modelId;
+          this.persistConfig();
+        }
+      }
+      this.pushToast(
+        'success',
+        this.isEnglish ? `Model "${modelId}" ready` : `النموذج "${modelId}" جاهز للاستخدام`
+      );
+    } catch (e) {
+      const msg = String(e);
+      const next = { ...this.downloadProgress };
+      delete next[modelId];
+      this.downloadProgress = next;
+      const nextCancel = { ...this.cancellingModels };
+      delete nextCancel[modelId];
+      this.cancellingModels = nextCancel;
+      if (!msg.includes('cancelled')) {
+        this.pushToast(
+          'error',
+          this.isEnglish ? `Download failed (${modelId})` : `فشل تحميل النموذج (${modelId})`,
+          { detail: msg }
+        );
+      }
+    }
+  }
+
+  async cancelModelDownload(modelId: string): Promise<void> {
+    this.cancellingModels = { ...this.cancellingModels, [modelId]: true };
+    await api.cancelModelDownload(modelId);
+  }
+
+  async deleteModel(modelId: string): Promise<void> {
+    try {
+      await api.deleteModel(modelId);
+      await this.refreshModels();
+      this.pushToast(
+        'info',
+        this.isEnglish ? `Deleted model "${modelId}"` : `تم حذف النموذج "${modelId}" من القرص`
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Failed to delete model' : 'تعذر حذف النموذج', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async unloadModelFromRam(): Promise<void> {
+    const ok = await api.unloadWhisperModel();
+    await this.refreshModels();
+    if (ok) {
+      this.pushToast(
+        'success',
+        this.isEnglish ? 'Whisper model unloaded from RAM' : 'تم تفريغ النموذج من الذاكرة (RAM)'
+      );
+    }
+  }
+
+  // ===========================================================================
+  // Projects, Media Opening & Drag-and-Drop
+  // ===========================================================================
+
+  async refreshProjects(): Promise<void> {
+    this.projects = await api.listProjects(50);
+  }
+
+  async handleDroppedPaths(paths: string[]): Promise<void> {
+    if (!paths || paths.length === 0) return;
+
+    const srtPaths = paths.filter((p) => api.isSrtPath(p));
+    const mediaPaths = paths.filter((p) => !api.isSrtPath(p));
+
+    if (mediaPaths.length > 1) {
+      await this.enqueueBatchPaths(mediaPaths);
+      this.leftRailOpen = true;
+      this.leftRailTab = 'batch';
+      return;
+    }
+
+    if (mediaPaths.length === 1) {
+      await this.openMediaPath(mediaPaths[0]);
+    }
+
+    if (srtPaths.length > 0) {
+      await this.importSrtFromPath(srtPaths[0]);
+    }
+  }
+
+  async pickAndOpenMedia(): Promise<void> {
+    const paths = await api.pickMediaFiles(false);
+    if (paths.length > 0) {
+      await this.openMediaPath(paths[0]);
+    }
+  }
+
+  async pickAndEnqueueBatch(): Promise<void> {
+    const paths = await api.pickMediaFiles(true);
+    if (paths.length > 0) {
+      await this.enqueueBatchPaths(paths);
+      this.leftRailOpen = true;
+      this.leftRailTab = 'batch';
+    }
+  }
+
+  async openMediaPath(filePath: string, attachToCurrentProject = false): Promise<void> {
+    try {
+      const probe = await api.probeMediaFile(filePath);
+      this.stopPlayback();
+      this.mediaPath = probe.filePath;
+      this.probedInfo = probe;
+      this.hasVideo = probe.hasVideo;
+      this.mediaError = false;
+      this.mediaReady = false;
+      this.duration = probe.duration || 0;
+      this.currentTime = 0;
+      this.mediaUrl = api.mediaFileSrc(probe.filePath);
+
+      if (probe.hasVideo && this.videoPreviewMode === 'hidden') {
+        this.videoPreviewMode = 'docked';
+      }
+
+      if (attachToCurrentProject && this.activeProject) {
+        await api.updateProjectMedia({
+          projectId: this.activeProject.id,
+          mediaPath: probe.filePath,
+          mediaFilename: probe.filename,
+          mediaDuration: probe.duration,
+          hasVideo: probe.hasVideo,
+        });
+        this.activeProject = {
+          ...this.activeProject,
+          mediaPath: probe.filePath,
+          mediaFilename: probe.filename,
+          mediaDuration: probe.duration,
+          hasVideo: probe.hasVideo,
+        };
+      } else {
+        await this.flushActiveVersionToDb();
+        const title = stripExt(probe.filename);
+        const prj = await api.createProject({
+          title,
+          mediaPath: probe.filePath,
+          mediaFilename: probe.filename,
+          mediaDuration: probe.duration,
+          hasVideo: probe.hasVideo,
+          dialectId: this.selectedDialect,
+          modelId: this.modelId,
+        });
+        this.activeProject = prj;
+        this.versions = [];
+        this.activeVersionId = null;
+        this.setCuesArray([]);
+        this.undoHistory.clear();
+        this.syncUndoFlags();
+        this.selectedUid = null;
+        this.activeUid = null;
+        this.setRawSrtProgrammatic('');
+        void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(prj.id));
+      }
+
+      await this.refreshProjects();
+      void this.loadWaveformForMedia(probe.filePath);
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Could not open media file' : 'تعذر فتح الملف الصوتي/الفيديو', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async loadWaveformForMedia(filePath: string): Promise<void> {
+    this.waveformLoading = true;
+    this.waveformPeaks = null;
+    try {
+      const peaks = await api.getWaveformPeaks(filePath, 100);
+      // Guard against stale async completion if user switched files
+      if (this.mediaPath === filePath) {
+        this.waveformPeaks = peaks;
+        if (!this.duration && peaks.duration > 0) {
+          this.duration = peaks.duration;
+        }
+      }
+    } catch (e) {
+      console.error('Waveform extraction failed:', e);
+    } finally {
+      if (this.mediaPath === filePath) {
+        this.waveformLoading = false;
+      }
+    }
+  }
+
+  async openProject(projectId: string): Promise<void> {
+    await this.flushActiveVersionToDb();
+    try {
+      const bundle = await api.loadProject(projectId);
+      if (!bundle) return;
+
+      this.stopPlayback();
+      this.activeProject = bundle.project;
+      this.versions = bundle.versions;
+      this.activeVersionId = bundle.activeVersion?.id ?? null;
+      this.selectedDialect = bundle.project.dialectId || this.selectedDialect;
+      this.undoHistory.clear();
+      this.syncUndoFlags();
+
+      const loadedCues = (bundle.activeVersion?.cues ?? []).map((c, idx) => hydrateCue(c, idx));
+      this.setCuesArray(loadedCues);
+      this.selectedUid = loadedCues[0]?.uid ?? null;
+      this.activeUid = this.selectedUid;
+      if (this.activeTab === 'raw') {
+        this.setRawSrtProgrammatic(serializeCuesToSrt(this.cues, false));
+      }
+
+      if (bundle.project.mediaPath) {
+        const ok = await api.allowAssetFile(bundle.project.mediaPath);
+        this.mediaPath = bundle.project.mediaPath;
+        this.hasVideo = bundle.project.hasVideo;
+        this.duration = bundle.project.mediaDuration || 0;
+        this.probedInfo = {
+          filePath: bundle.project.mediaPath,
+          filename: bundle.project.mediaFilename,
+          duration: bundle.project.mediaDuration,
+          durationFormatted: formatSeconds(bundle.project.mediaDuration).slice(0, 8),
+          sizeBytes: 0,
+          sampleRate: 0,
+          channels: 0,
+          codecName: '',
+          hasVideo: bundle.project.hasVideo,
+          width: 0,
+          height: 0,
+        };
+        if (ok) {
+          this.mediaUrl = api.mediaFileSrc(bundle.project.mediaPath);
+          this.mediaError = false;
+          void this.loadWaveformForMedia(bundle.project.mediaPath);
+        } else {
+          this.mediaUrl = '';
+          this.mediaError = true;
+          this.waveformPeaks = null;
+        }
+      } else {
+        this.mediaPath = null;
+        this.mediaUrl = '';
+        this.hasVideo = false;
+        this.probedInfo = null;
+        this.waveformPeaks = null;
+        this.duration = 0;
+      }
+
+      void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(bundle.project.id));
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Failed to open project' : 'تعذر فتح المشروع', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async closeToWelcome(): Promise<void> {
+    await this.flushActiveVersionToDb();
+    this.stopPlayback();
+    this.activeProject = null;
+    this.versions = [];
+    this.activeVersionId = null;
+    this.mediaPath = null;
+    this.mediaUrl = '';
+    this.probedInfo = null;
+    this.hasVideo = false;
+    this.waveformPeaks = null;
+    this.duration = 0;
+    this.currentTime = 0;
+    this.setCuesArray([]);
+    this.undoHistory.clear();
+    this.syncUndoFlags();
+    this.selectedUid = null;
+    this.activeUid = null;
+    this.setRawSrtProgrammatic('');
+    void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(null));
+    await this.refreshProjects();
+  }
+
+  async createBlankProject(): Promise<void> {
+    await this.flushActiveVersionToDb();
+    const title = this.isEnglish ? 'Untitled Project' : 'مشروع ترجمة جديد';
+    const prj = await api.createProject({
+      title,
+      mediaPath: null,
+      mediaFilename: 'subtitles.srt',
+      mediaDuration: 0,
+      hasVideo: false,
+      dialectId: this.selectedDialect,
+      modelId: this.modelId,
+    });
+    const initial = [hydrateCue({ start: 0, end: 2.5, text: '' }, 0)];
+    const ver = await api.createVersion({
+      projectId: prj.id,
+      label: this.isEnglish ? 'Manual Draft' : 'مسودة يدوية',
+      dialectId: this.selectedDialect,
+      modelId: this.modelId,
+      cues: serializeCuesForStorage(initial),
+      isModified: false,
+    });
+    this.activeProject = { ...prj, activeVersionId: ver.id, cueCount: 1 };
+    this.versions = [ver];
+    this.activeVersionId = ver.id;
+    this.mediaPath = null;
+    this.mediaUrl = '';
+    this.hasVideo = false;
+    this.waveformPeaks = null;
+    this.setCuesArray(initial);
+    this.selectedUid = initial[0].uid;
+    this.activeUid = initial[0].uid;
+    this.undoHistory.clear();
+    this.syncUndoFlags();
+    void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(prj.id));
+    await this.refreshProjects();
+  }
+
+  async deleteProjectById(projectId: string): Promise<void> {
+    await api.deleteProject(projectId);
+    if (this.activeProject?.id === projectId) {
+      await this.closeToWelcome();
+    } else {
+      await this.refreshProjects();
+    }
+    this.pushToast('info', this.isEnglish ? 'Project deleted' : 'تم حذف المشروع');
+  }
+
+  async clearCurrentMedia(): Promise<void> {
+    this.stopPlayback();
+    this.mediaPath = null;
+    this.mediaUrl = '';
+    this.probedInfo = null;
+    this.hasVideo = false;
+    this.waveformPeaks = null;
+    this.duration = 0;
+    this.currentTime = 0;
+    this.mediaReady = false;
+    this.mediaError = false;
+    if (this.activeProject) {
+      await api.updateProjectMedia({
+        projectId: this.activeProject.id,
+        mediaPath: null,
+        mediaFilename: this.activeProject.mediaFilename,
+        mediaDuration: 0,
+        hasVideo: false,
+      });
+      this.activeProject = { ...this.activeProject, mediaPath: null, hasVideo: false, mediaDuration: 0 };
+    }
+  }
+
+  // ===========================================================================
+  // Version Snapshots & SQLite Auto-Save
+  // ===========================================================================
+
+  scheduleAutoSave(markModified = true): void {
+    this.hasUnsavedExport = true;
+    if (markModified) {
+      this.pendingAutoSaveModified = true;
+      const active = this.versions.find((v) => v.id === this.activeVersionId);
+      if (active && !active.isModified) {
+        active.isModified = true;
+      }
+    }
+    if (this.autoSaveDebounceTimer) clearTimeout(this.autoSaveDebounceTimer);
+    this.autoSaveDebounceTimer = setTimeout(() => {
+      this.autoSaveDebounceTimer = null;
+      void this.flushActiveVersionToDb();
+    }, 900);
+  }
+
+  async flushActiveVersionToDb(): Promise<void> {
+    if (this.autoSaveDebounceTimer) {
+      clearTimeout(this.autoSaveDebounceTimer);
+      this.autoSaveDebounceTimer = null;
+    }
+    if (!this.activeProject || !this.activeVersionId) return;
+
+    const markMod = this.pendingAutoSaveModified;
+    this.pendingAutoSaveModified = false;
+    const serialized = serializeCuesForStorage(this.cues);
+
+    try {
+      await api.saveVersionCues({
+        projectId: this.activeProject.id,
+        versionId: this.activeVersionId,
+        cues: serialized,
+        isModified: markMod || Boolean(this.activeVersionObj?.isModified),
+      });
+      const ver = this.versions.find((v) => v.id === this.activeVersionId);
+      if (ver) {
+        ver.cueCount = serialized.length;
+        ver.updatedAt = Date.now();
+        if (markMod) ver.isModified = true;
+      }
+      this.triggerAutoSaveFlash();
+    } catch (e) {
+      console.error('SQLite auto-save failed:', e);
+    }
+  }
+
+  private triggerAutoSaveFlash(): void {
+    this.autoSaveFlash = true;
+    if (this.autoSaveFlashTimer) clearTimeout(this.autoSaveFlashTimer);
+    this.autoSaveFlashTimer = setTimeout(() => {
+      this.autoSaveFlash = false;
+    }, 700);
+  }
+
+  async createManualSnapshot(): Promise<void> {
+    if (this.activeTab === 'raw' && this.rawSrtDirty) {
+      this.syncCuesFromRaw(false);
+    }
+    if (!this.activeProject || this.cues.length === 0) return;
+
+    const ver = await api.createVersion({
+      projectId: this.activeProject.id,
+      label: this.isEnglish
+        ? `Snapshot (${this.currentDialectObj.flag})`
+        : `لقطة محفوظة (${this.currentDialectObj.flag})`,
+      dialectId: this.selectedDialect,
+      modelId: this.modelId,
+      cues: serializeCuesForStorage(this.cues),
+      isModified: false,
+    });
+    this.versions = [ver, ...this.versions];
+    this.activeVersionId = ver.id;
+    this.pushToast('success', this.isEnglish ? `Saved snapshot v${ver.versionNumber}` : `تم حفظ النسخة v${ver.versionNumber}`);
+  }
+
+  async switchToVersion(versionId: string): Promise<void> {
+    if (this.activeTab === 'raw' && this.rawSrtDirty) {
+      this.syncCuesFromRaw(false);
+    }
+    await this.flushActiveVersionToDb();
+    const record = await api.getVersion(versionId);
+    if (!record) return;
+
+    this.activeVersionId = record.id;
+    const loaded = (record.cues || []).map((c, idx) => hydrateCue(c, idx));
+    this.setCuesArray(loaded);
+    this.undoHistory.clear();
+    this.syncUndoFlags();
+    this.selectedUid = loaded[0]?.uid ?? null;
+    this.activeUid = this.selectedUid;
+    if (this.activeTab === 'raw') {
+      this.setRawSrtProgrammatic(serializeCuesToSrt(this.cues, false));
+    }
+  }
+
+  async deleteVersionById(versionId: string): Promise<void> {
+    if (!this.activeProject) return;
+    const nextId = await api.deleteVersion(this.activeProject.id, versionId);
+    this.versions = this.versions.filter((v) => v.id !== versionId);
+    if (this.activeVersionId === versionId) {
+      if (nextId) {
+        await this.switchToVersion(nextId);
+      } else {
+        this.activeVersionId = null;
+        this.setCuesArray([]);
+      }
+    }
+  }
+
+  // ===========================================================================
+  // Whisper Local Transcription (Pure Rust Stream)
+  // ===========================================================================
+
+  async startTranscription(): Promise<void> {
+    if (!this.mediaPath) {
+      this.pushToast('warn', this.isEnglish ? 'Select a media file first' : 'اختر ملف صوت أو فيديو أولاً', {
+        actionLabel: this.isEnglish ? 'Open Media' : 'اختيار ملف',
+        onAction: () => void this.pickAndOpenMedia(),
+      });
+      return;
+    }
+
+    if (!this.hasAnyWhisperModel || !this.selectedModelStatus?.downloaded) {
+      this.pushToast(
+        'warn',
+        this.isEnglish ? 'Whisper model not downloaded yet' : 'لم يتم تحميل نموذج Whisper المختار بعد',
+        {
+          detail: this.isEnglish
+            ? 'Open the Model Manager to choose and download a GGML model.'
+            : 'افتح مدير النماذج لاختيار وتحميل نموذج GGML محلي.',
+          actionLabel: this.isEnglish ? 'Model Manager' : 'مدير النماذج',
+          onAction: () => {
+            this.showModelManager = true;
+          },
+        }
+      );
+      this.showModelManager = true;
+      return;
+    }
+
+    if (this.isTranscribing) return;
+    this.isTranscribing = true;
+    this.isStoppingTranscription = false;
+    this.progressPct = 2;
+    this.progressMsg = this.isEnglish ? 'Preparing audio...' : 'جاري تجهيز الصوت...';
+    this.liveRtf = 0;
+
+    // Ensure project exists
+    if (!this.activeProject) {
+      const filename = basenameOf(this.mediaPath);
+      this.activeProject = await api.createProject({
+        title: stripExt(filename),
+        mediaPath: this.mediaPath,
+        mediaFilename: filename,
+        mediaDuration: this.duration,
+        hasVideo: this.hasVideo,
+        dialectId: this.selectedDialect,
+        modelId: this.modelId,
+      });
+    }
+
+    const streamed: Cue[] = [];
+    this.setCuesArray([]);
+    this.undoHistory.clear();
+    this.syncUndoFlags();
+
+    try {
+      await api.transcribeFileStream(
+        {
+          filePath: this.mediaPath,
+          dialectId: this.selectedDialect,
+          modelId: this.modelId,
+          customPrompt: this.customPrompt,
+          extraKeywords: this.extraKeywords,
+          preset: this.speedPreset,
+          maxChars: this.maxChars,
+          maxDuration: this.maxDuration,
+          cpuThreads: this.cpuThreads,
+          useVad: this.useVad,
+        },
+        this.notifyOnComplete,
+        (ev) => {
+          if (ev.type === 'status') {
+            this.progressPct = Math.round(ev.progress);
+            this.progressMsg = ev.message;
+          } else if (ev.type === 'info') {
+            this.progressPct = Math.round(ev.progress);
+            this.progressMsg = ev.message;
+            if (!this.duration && ev.duration > 0) this.duration = ev.duration;
+          } else if (ev.type === 'cueBatch') {
+            this.progressPct = Math.round(ev.progress);
+            this.liveRtf = ev.rtf;
+            for (const raw of ev.cues) {
+              streamed.push(hydrateCue(raw, streamed.length));
+            }
+            this.setCuesArray([...streamed]);
+          } else if (ev.type === 'done') {
+            const finalCues = ev.result.cues.map((c, idx) => hydrateCue(c, idx));
+            this.setCuesArray(finalCues);
+            this.progressPct = 100;
+            this.liveRtf = ev.result.rtf;
+            void this.persistTranscribedVersion(finalCues, ev.result.elapsedSeconds, ev.result.rtf, false);
+          } else if (ev.type === 'cancelled') {
+            const partial = ev.cues.map((c, idx) => hydrateCue(c, idx));
+            this.setCuesArray(partial);
+            void this.persistTranscribedVersion(partial, 0, this.liveRtf, true);
+          } else if (ev.type === 'error') {
+            this.pushToast('error', this.isEnglish ? 'Transcription error' : 'حدث خطأ أثناء التفريغ', {
+              detail: ev.message,
+            });
+          }
+        }
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Transcription failed' : 'فشل التفريغ المحلي', {
+        detail: String(e),
+      });
+    } finally {
+      this.isTranscribing = false;
+      this.isStoppingTranscription = false;
+      this.progressMsg = '';
+      await this.refreshModels();
+      await this.refreshProjects();
+    }
+  }
+
+  private async persistTranscribedVersion(
+    cues: Cue[],
+    elapsed: number,
+    rtf: number,
+    cancelled: boolean
+  ): Promise<void> {
+    if (!this.activeProject) return;
+    if (cues.length === 0) return;
+
+    const label = cancelled
+      ? this.isEnglish
+        ? `Partial (${this.modelId})`
+        : `جزئي (${this.modelId})`
+      : `${this.currentDialectObj.flag} ${this.modelId} (${this.speedPreset})`;
+
+    const ver = await api.createVersion({
+      projectId: this.activeProject.id,
+      label,
+      dialectId: this.selectedDialect,
+      modelId: this.modelId,
+      cues: serializeCuesForStorage(cues),
+      isModified: false,
+    });
+    this.versions = [ver, ...this.versions];
+    this.activeVersionId = ver.id;
+    this.selectedUid = cues[0]?.uid ?? null;
+    this.activeUid = this.selectedUid;
+    this.hasUnsavedExport = true;
+    if (this.activeTab === 'raw') {
+      this.setRawSrtProgrammatic(serializeCuesToSrt(this.cues, false));
+    }
+
+    if (cancelled) {
+      this.pushToast(
+        'warn',
+        this.isEnglish
+          ? `Stopped — kept ${cues.length} cues`
+          : `تم الإيقاف والاحتفاظ بـ ${cues.length} سطر`
+      );
+    } else {
+      this.pushToast(
+        'success',
+        this.isEnglish
+          ? `Transcribed ${cues.length} cues in ${elapsed}s (${rtf}x)`
+          : `اكتمل التفريغ: ${cues.length} سطر في ${elapsed} ثانية (${rtf}x)`
+      );
+    }
+  }
+
+  async stopTranscription(): Promise<void> {
+    if (!this.isTranscribing || this.isStoppingTranscription) return;
+    this.isStoppingTranscription = true;
+    this.progressMsg = this.isEnglish
+      ? 'Stopping transcription & keeping cues...'
+      : 'جاري الإيقاف والاحتفاظ بالأسطر...';
+    await api.cancelTranscription();
+  }
+
+  // ===========================================================================
+  // Import & Native Export / Quick Save (Ctrl+S)
+  // ===========================================================================
+
+  async pickAndImportSrt(): Promise<void> {
+    const path = await api.pickSrtFile();
+    if (path) {
+      await this.importSrtFromPath(path);
+    }
+  }
+
+  async importSrtFromPath(filePath: string): Promise<void> {
+    try {
+      const res = await api.importSrtFile(filePath);
+      const parsed = res.cues.map((c, idx) => hydrateCue(c, idx));
+      if (parsed.length === 0) {
+        this.pushToast('warn', this.isEnglish ? 'No subtitle cues found in file' : 'لم يتم العثور على أسطر ترجمة صالحة في الملف');
+        return;
+      }
+
+      if (!this.activeProject) {
+        this.activeProject = await api.createProject({
+          title: stripExt(res.filename),
+          mediaPath: this.mediaPath,
+          mediaFilename: this.mediaPath ? basenameOf(this.mediaPath) : res.filename,
+          mediaDuration: this.duration,
+          hasVideo: this.hasVideo,
+          dialectId: this.selectedDialect,
+          modelId: this.modelId,
+        });
+      }
+
+      const ver = await api.createVersion({
+        projectId: this.activeProject.id,
+        label: this.isEnglish ? `Imported ${res.filename}` : `مستورد: ${res.filename}`,
+        dialectId: this.selectedDialect,
+        modelId: this.modelId,
+        cues: serializeCuesForStorage(parsed),
+        isModified: false,
+      });
+
+      this.versions = [ver, ...this.versions];
+      this.activeVersionId = ver.id;
+      this.setCuesArray(parsed);
+      this.undoHistory.clear();
+      this.syncUndoFlags();
+      this.selectedUid = parsed[0]?.uid ?? null;
+      this.activeUid = this.selectedUid;
+      if (this.activeTab === 'raw') {
+        this.setRawSrtProgrammatic(serializeCuesToSrt(this.cues, false));
+      }
+      await this.refreshProjects();
+      this.pushToast(
+        'success',
+        this.isEnglish
+          ? `Imported ${parsed.length} cues from ${res.filename}`
+          : `تم استيراد ${parsed.length} سطر من ${res.filename}`
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'SRT import failed' : 'فشل استيراد ملف SRT', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async quickSaveSrt(): Promise<void> {
+    if (this.activeTab === 'raw' && this.rawSrtDirty) {
+      this.syncCuesFromRaw(false);
+    }
+    if (this.cues.length === 0) return;
+
+    await this.flushActiveVersionToDb();
+
+    if (this.activeProject?.lastExportPath) {
+      await this.saveExportToPath(this.activeProject.lastExportPath, 'srt', true);
+    } else {
+      await this.exportFileAs('srt');
+    }
+  }
+
+  async exportFileAs(format: 'srt' | 'vtt' | 'txt'): Promise<void> {
+    if (this.activeTab === 'raw' && this.rawSrtDirty) {
+      this.syncCuesFromRaw(false);
+    }
+    if (this.cues.length === 0) return;
+
+    const defaultPath = defaultExportPathFor(
+      this.mediaPath,
+      this.activeProject?.title || 'subtitles',
+      format
+    );
+    const chosen = await api.pickExportSavePath(defaultPath, format);
+    if (!chosen) return;
+    await this.saveExportToPath(chosen, format, true);
+  }
+
+  private async saveExportToPath(
+    destPath: string,
+    format: 'srt' | 'vtt' | 'txt',
+    overwrite: boolean
+  ): Promise<void> {
+    try {
+      const res = await api.exportSubtitlesToPath({
+        destPath,
+        format,
+        cues: serializeCuesForStorage(this.cues),
+        useRtlMark: this.useRtlMark,
+        normalizeYoutube: true,
+        overwrite,
+        projectId: this.activeProject?.id ?? null,
+      });
+      if (format === 'srt' && this.activeProject) {
+        this.activeProject = { ...this.activeProject, lastExportPath: res.savedPath };
+        this.hasUnsavedExport = false;
+      }
+      this.pushToast(
+        'success',
+        this.isEnglish
+          ? `Saved ${res.cueCount} cues (${format.toUpperCase()})`
+          : `تم حفظ ${res.cueCount} سطر (${format.toUpperCase()})`,
+        {
+          detail: basenameOf(res.savedPath),
+          actionLabel: this.isEnglish ? 'Reveal' : 'فتح المجلد',
+          onAction: () => void api.revealInFileManager(res.savedPath),
+        }
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Export failed' : 'فشل التصدير', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async copySrtToClipboard(): Promise<void> {
+    if (this.activeTab === 'raw' && this.rawSrtDirty) {
+      this.syncCuesFromRaw(false);
+    }
+    if (this.cues.length === 0) return;
+    const text = serializeCuesToSrt(this.cues, this.useRtlMark);
+    try {
+      await navigator.clipboard.writeText(text);
+      this.pushToast('success', this.isEnglish ? 'SRT copied to clipboard' : 'تم نسخ كود SRT إلى الحافظة');
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Clipboard copy failed' : 'تعذر النسخ إلى الحافظة', {
+        detail: String(e),
+      });
+    }
+  }
+
+  // ===========================================================================
+  // Batch Queue Actions
+  // ===========================================================================
+
+  async enqueueBatchPaths(paths: string[]): Promise<void> {
+    try {
+      await api.enqueueBatchItems(paths, this.selectedDialect, this.modelId, this.speedPreset);
+      this.batchItems = await api.listBatchItems();
+      this.pushToast(
+        'info',
+        this.isEnglish
+          ? `Added ${paths.length} file(s) to Batch Queue`
+          : `تمت إضافة ${paths.length} ملف إلى قائمة الدفعة`
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Could not enqueue files' : 'تعذر إضافة الملفات للقائمة', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async startBatchQueue(): Promise<void> {
+    if (!this.hasAnyWhisperModel) {
+      this.pushToast(
+        'warn',
+        this.isEnglish ? 'Download a Whisper model before starting the queue' : 'قم بتحميل نموذج Whisper أولاً قبل بدء القائمة',
+        {
+          actionLabel: this.isEnglish ? 'Model Manager' : 'مدير النماذج',
+          onAction: () => {
+            this.showModelManager = true;
+          },
+        }
+      );
+      this.showModelManager = true;
+      return;
+    }
+    try {
+      await api.startBatchQueue({
+        autoExportSrt: this.autoExportBatchSrt,
+        useRtlMark: this.useRtlMark,
+        maxChars: this.maxChars,
+        maxDuration: this.maxDuration,
+        cpuThreads: this.cpuThreads,
+        useVad: this.useVad,
+        notifyOnComplete: this.notifyOnComplete,
+      });
+      this.batchRunning = true;
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Could not start batch queue' : 'تعذر تشغيل قائمة الدفعة', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async stopBatchQueue(): Promise<void> {
+    if (!this.batchRunning || this.batchStopping) return;
+    this.batchStopping = true;
+    await api.stopBatchQueue();
+  }
+
+  async retryBatchItem(id: string): Promise<void> {
+    await api.retryBatchItem(id);
+    this.batchItems = await api.listBatchItems();
+  }
+
+  async removeBatchItem(id: string): Promise<void> {
+    await api.removeBatchItem(id);
+    this.batchItems = await api.listBatchItems();
+  }
+
+  async clearFinishedBatch(): Promise<void> {
+    await api.clearFinishedBatchItems();
+    this.batchItems = await api.listBatchItems();
+  }
+
+  // ===========================================================================
+  // Playback Engine (Single <video>/<audio> synced at 60fps via rAF)
+  // ===========================================================================
+
+  bindMediaElement(el: HTMLMediaElement | null): void {
+    this.mediaElement = el;
+    if (el) {
+      el.volume = this.isMuted ? 0 : this.volume;
+      el.playbackRate = this.playbackSpeed;
+    }
+  }
+
+  onMediaLoaded(): void {
+    if (!this.mediaElement) return;
+    this.mediaReady = true;
+    this.mediaError = false;
+    if (Number.isFinite(this.mediaElement.duration) && this.mediaElement.duration > 0) {
+      this.duration = this.mediaElement.duration;
+    }
+    this.mediaElement.playbackRate = this.playbackSpeed;
+    this.mediaElement.volume = this.isMuted ? 0 : this.volume;
+
+    if (this.pendingCueToPlay) {
+      const cue = this.pendingCueToPlay;
+      this.pendingCueToPlay = null;
+      this.playCueSegment(cue);
+    }
+  }
+
+  onMediaError(): void {
+    if (!this.mediaUrl) return;
+    this.mediaError = true;
+    this.mediaReady = false;
+    this.isPlaying = false;
+    this.stopPlaybackRaf();
+  }
+
+  onMediaPlay(): void {
+    this.isPlaying = true;
+    this.startPlaybackRaf();
+  }
+
+  onMediaPause(): void {
+    this.isPlaying = false;
+    this.stopPlaybackRaf();
+  }
+
+  onMediaEnded(): void {
+    this.isPlaying = false;
+    this.segmentEndStopTime = null;
+    this.stopPlaybackRaf();
+  }
+
+  private startPlaybackRaf(): void {
+    if (this.rafId !== null) return;
+    const tick = () => {
+      const el = this.mediaElement;
+      if (!el || el.paused) {
+        this.rafId = null;
+        return;
+      }
+      const t = el.currentTime;
+      this.currentTime = t;
+
+      if (this.segmentEndStopTime !== null && t >= this.segmentEndStopTime) {
+        if (this.loopSelectedCue && this.activeCueObj) {
+          el.currentTime = this.activeCueObj.start;
+        } else {
+          el.pause();
+          this.segmentEndStopTime = null;
+          this.rafId = null;
+          return;
+        }
+      }
+
+      const idx = findActiveCueIndex(this.cues, t);
+      const nextUid = idx !== -1 ? this.cues[idx].uid : null;
+      if (nextUid !== this.activeUid) {
+        this.activeUid = nextUid;
+        if (nextUid && !this.focusedCueUid) {
+          this.selectedUid = nextUid;
+          const visIdx = this.filteredIndices.indexOf(idx);
+          if (visIdx !== -1) this.requestScrollToVisibleIndex(visIdx);
+        }
+      }
+
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private stopPlaybackRaf(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  stopPlayback(): void {
+    this.stopPlaybackRaf();
+    if (this.mediaElement && !this.mediaElement.paused) {
+      this.mediaElement.pause();
+    }
+    this.isPlaying = false;
+    this.segmentEndStopTime = null;
+  }
+
+  togglePlay(): void {
+    if (!this.mediaElement || !this.mediaUrl) return;
+    this.segmentEndStopTime = null;
+    if (this.mediaElement.paused) {
+      void this.mediaElement.play().catch(() => {});
+    } else {
+      this.mediaElement.pause();
+    }
+  }
+
+  seekTo(timeSec: number): void {
+    const clamped = Math.max(0, this.duration > 0 ? Math.min(this.duration, timeSec) : timeSec);
+    this.currentTime = clamped;
+    this.segmentEndStopTime = null;
+    if (this.mediaElement) {
+      this.mediaElement.currentTime = clamped;
+    }
+    const idx = findActiveCueIndex(this.cues, clamped);
+    this.activeUid = idx !== -1 ? this.cues[idx].uid : null;
+  }
+
+  seekRelative(deltaSec: number): void {
+    this.seekTo(this.currentTime + deltaSec);
+  }
+
+  setVolume(val: number): void {
+    this.volume = Math.max(0, Math.min(1, val));
+    if (this.volume > 0 && this.isMuted) this.isMuted = false;
+    if (this.mediaElement) {
+      this.mediaElement.volume = this.isMuted ? 0 : this.volume;
+    }
+  }
+
+  toggleMute(): void {
+    this.isMuted = !this.isMuted;
+    if (this.mediaElement) {
+      this.mediaElement.volume = this.isMuted ? 0 : this.volume;
+    }
+  }
+
+  setSpeed(rate: number): void {
+    this.playbackSpeed = rate;
+    if (this.mediaElement) this.mediaElement.playbackRate = rate;
+    this.persistConfig();
+  }
+
+  playCueSegment(cue: Cue | null): void {
+    if (!cue) return;
+    this.selectedUid = cue.uid;
+    this.activeUid = cue.uid;
+    if (!this.mediaElement || !this.mediaUrl) return;
+    if (!this.mediaReady) {
+      this.pendingCueToPlay = cue;
+      return;
+    }
+    this.mediaElement.currentTime = Math.max(0, cue.start);
+    this.currentTime = Math.max(0, cue.start);
+    this.segmentEndStopTime = cue.end;
+    void this.mediaElement.play().catch(() => {});
+  }
+
+  getSelectedOrFirstCue(): Cue | null {
+    if (this.activeCueObj) return this.activeCueObj;
+    return this.cues[0] ?? null;
+  }
+
+  // ===========================================================================
+  // Cue Editing, QC Auto-Fix & Waveform Direct Manipulation
+  // ===========================================================================
+
+  selectCue(uid: string): void {
+    this.selectedUid = uid;
+    const idx = this.findCueIndexByUid(uid);
+    if (idx !== -1 && !this.isPlaying) {
+      this.activeUid = uid;
+    }
+  }
+
+  onCueFocus(uid: string): void {
+    this.focusedCueUid = uid;
+    this.selectedUid = uid;
+  }
+
+  onCueBlur(uid: string): void {
+    if (this.focusedCueUid === uid) {
+      this.focusedCueUid = null;
+    }
+    this.undoHistory.breakCoalescing();
+  }
+
+  updateCueText(uid: string, nextText: string): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const cue = this.cues[idx];
+    const prevText = cue.text;
+    if (prevText === nextText) return;
+
+    cue.text = nextText;
+    this.undoHistory.push({
+      type: 'text_edit',
+      uid,
+      index: idx,
+      prevText,
+      nextText,
+      timestamp: Date.now(),
+    });
+    this.syncUndoFlags();
+
+    if (this.activeCueTextTimer) clearTimeout(this.activeCueTextTimer);
+    this.activeCueTextTimer = setTimeout(() => {
+      this.activeCueTextRev += 1;
+    }, 60);
+
+    if (this.findReplaceOpen) {
+      if (this.findStatsDebounceTimer) clearTimeout(this.findStatsDebounceTimer);
+      this.findStatsDebounceTimer = setTimeout(() => {
+        this.findStatsRev += 1;
+      }, 120);
+    }
+
+    this.scheduleAutoSave(true);
+  }
+
+  updateCueTime(uid: string, field: 'start' | 'end', rawValue: string): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const cue = this.cues[idx];
+    const parsed = roundMs(parseTime(rawValue));
+    const prevStart = cue.start;
+    const prevEnd = cue.end;
+    let nextStart = field === 'start' ? parsed : cue.start;
+    let nextEnd = field === 'end' ? parsed : cue.end;
+    if (nextEnd < nextStart + 0.1) nextEnd = roundMs(nextStart + 0.1);
+    this.commitCueTimeEdit(uid, prevStart, prevEnd, nextStart, nextEnd);
+  }
+
+  nudgeCue(uid: string, field: 'start' | 'end', deltaSec: number): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const cue = this.cues[idx];
+    const prevStart = cue.start;
+    const prevEnd = cue.end;
+    let nextStart = field === 'start' ? Math.max(0, roundMs(cue.start + deltaSec)) : cue.start;
+    let nextEnd = field === 'end' ? Math.max(0.1, roundMs(cue.end + deltaSec)) : cue.end;
+    if (nextEnd < nextStart + 0.1) {
+      if (field === 'start') nextEnd = roundMs(nextStart + 0.1);
+      else nextStart = Math.max(0, roundMs(nextEnd - 0.1));
+    }
+    this.commitCueTimeEdit(uid, prevStart, prevEnd, nextStart, nextEnd);
+  }
+
+  /** Live-preview cue time change during waveform edge drag (no undo push until release). */
+  previewCueTimeDrag(uid: string, start: number, end: number): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const cue = this.cues[idx];
+    cue.start = roundMs(Math.max(0, start));
+    cue.end = roundMs(Math.max(cue.start + 0.1, end));
+    cue.start_formatted = formatSeconds(cue.start);
+    cue.end_formatted = formatSeconds(cue.end);
+    this.cuesContentRev += 1;
+  }
+
+  /** Commit final cue timing change as a single UndoHistory step. */
+  commitCueTimeEdit(
+    uid: string,
+    prevStart: number,
+    prevEnd: number,
+    nextStart: number,
+    nextEnd: number
+  ): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const ns = roundMs(Math.max(0, nextStart));
+    const ne = roundMs(Math.max(ns + 0.1, nextEnd));
+    if (Math.abs(ns - prevStart) < 1e-4 && Math.abs(ne - prevEnd) < 1e-4) return;
+
+    const cue = this.cues[idx];
+    cue.start = ns;
+    cue.end = ne;
+    cue.start_formatted = formatSeconds(ns);
+    cue.end_formatted = formatSeconds(ne);
+
+    this.undoHistory.push({
+      type: 'time_edit',
+      uid,
+      index: idx,
+      prevStart,
+      prevEnd,
+      nextStart: ns,
+      nextEnd: ne,
+    });
+    this.syncUndoFlags();
+    this.notifyCuesMutated();
+    this.scheduleAutoSave(true);
+  }
+
+  splitCueByUid(uid: string, splitTime?: number): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const orig = this.cues[idx];
+    const words = orig.text.trim().split(/\s+/).filter(Boolean);
+    const midWord = Math.max(1, Math.floor(words.length / 2));
+    const firstText = words.length > 1 ? words.slice(0, midWord).join(' ') : orig.text;
+    const secondText = words.length > 1 ? words.slice(midWord).join(' ') : '';
+
+    const defaultMid = roundMs((orig.start + orig.end) / 2);
+    const mid =
+      splitTime !== undefined && splitTime > orig.start + 0.15 && splitTime < orig.end - 0.15
+        ? roundMs(splitTime)
+        : defaultMid;
+
+    const first: Cue = {
+      uid: orig.uid,
+      id: idx + 1,
+      start: orig.start,
+      end: mid,
+      start_formatted: formatSeconds(orig.start),
+      end_formatted: formatSeconds(mid),
+      text: firstText,
+    };
+    const second: Cue = {
+      uid: makeCueUid(),
+      id: idx + 2,
+      start: roundMs(mid + 0.01),
+      end: Math.max(roundMs(mid + 0.25), orig.end),
+      start_formatted: formatSeconds(roundMs(mid + 0.01)),
+      end_formatted: formatSeconds(Math.max(roundMs(mid + 0.25), orig.end)),
+      text: secondText,
+    };
+
+    const next = [...this.cues];
+    next.splice(idx, 1, first, second);
+    for (let i = idx; i < next.length; i++) next[i].id = i + 1;
+
+    this.undoHistory.push({
+      type: 'splice',
+      index: idx,
+      removed: [cloneCueShallow(orig)],
+      inserted: [cloneCueShallow(first), cloneCueShallow(second)],
+    });
+    this.syncUndoFlags();
+    this.setCuesArray(next);
+    this.selectedUid = second.uid;
+    this.scheduleAutoSave(true);
+  }
+
+  mergeWithNextByUid(uid: string): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1 || idx >= this.cues.length - 1) return;
+    const a = this.cues[idx];
+    const b = this.cues[idx + 1];
+    const merged: Cue = {
+      uid: a.uid,
+      id: idx + 1,
+      start: a.start,
+      end: Math.max(a.end, b.end),
+      start_formatted: formatSeconds(a.start),
+      end_formatted: formatSeconds(Math.max(a.end, b.end)),
+      text: [a.text.trim(), b.text.trim()].filter(Boolean).join(' '),
+    };
+
+    const next = [...this.cues];
+    next.splice(idx, 2, merged);
+    for (let i = idx; i < next.length; i++) next[i].id = i + 1;
+
+    this.undoHistory.push({
+      type: 'splice',
+      index: idx,
+      removed: [cloneCueShallow(a), cloneCueShallow(b)],
+      inserted: [cloneCueShallow(merged)],
+    });
+    this.syncUndoFlags();
+    this.setCuesArray(next);
+    this.selectedUid = merged.uid;
+    this.scheduleAutoSave(true);
+  }
+
+  addCueAfterByUid(uid: string): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const cur = this.cues[idx];
+    const nextCue = this.cues[idx + 1];
+    const start = roundMs(cur.end + 0.05);
+    const desiredEnd = roundMs(start + 2.0);
+    const end = nextCue && nextCue.start > start + 0.25 ? Math.min(desiredEnd, roundMs(nextCue.start - 0.02)) : desiredEnd;
+    const inserted: Cue = {
+      uid: makeCueUid(),
+      id: idx + 2,
+      start,
+      end,
+      start_formatted: formatSeconds(start),
+      end_formatted: formatSeconds(end),
+      text: '',
+    };
+
+    const next = [...this.cues];
+    next.splice(idx + 1, 0, inserted);
+    for (let i = idx + 1; i < next.length; i++) next[i].id = i + 1;
+
+    this.undoHistory.push({
+      type: 'splice',
+      index: idx + 1,
+      removed: [],
+      inserted: [cloneCueShallow(inserted)],
+    });
+    this.syncUndoFlags();
+    this.setCuesArray(next);
+    this.selectedUid = inserted.uid;
+    this.scheduleAutoSave(true);
+  }
+
+  insertCueAtTime(startSec: number, endSec: number): void {
+    const start = roundMs(Math.max(0, startSec));
+    const end = roundMs(Math.max(start + 0.5, endSec));
+    let insertIdx = this.cues.findIndex((c) => c.start > start);
+    if (insertIdx === -1) insertIdx = this.cues.length;
+
+    const inserted: Cue = {
+      uid: makeCueUid(),
+      id: insertIdx + 1,
+      start,
+      end,
+      start_formatted: formatSeconds(start),
+      end_formatted: formatSeconds(end),
+      text: '',
+    };
+
+    const next = [...this.cues];
+    next.splice(insertIdx, 0, inserted);
+    for (let i = insertIdx; i < next.length; i++) next[i].id = i + 1;
+
+    this.undoHistory.push({
+      type: 'splice',
+      index: insertIdx,
+      removed: [],
+      inserted: [cloneCueShallow(inserted)],
+    });
+    this.syncUndoFlags();
+    this.setCuesArray(next);
+    this.selectedUid = inserted.uid;
+    const visIdx = this.filteredIndices.indexOf(insertIdx);
+    if (visIdx !== -1) this.requestScrollToVisibleIndex(visIdx);
+    this.scheduleAutoSave(true);
+  }
+
+  addNewCueAtEnd(): void {
+    const last = this.cues[this.cues.length - 1];
+    const start = last ? roundMs(last.end + 0.1) : 0;
+    const end = roundMs(start + 2.5);
+    this.insertCueAtTime(start, end);
+  }
+
+  deleteCueByUid(uid: string): void {
+    const idx = this.findCueIndexByUid(uid);
+    if (idx === -1) return;
+    const removed = this.cues[idx];
+    const next = [...this.cues];
+    next.splice(idx, 1);
+    for (let i = idx; i < next.length; i++) next[i].id = i + 1;
+
+    this.undoHistory.push({
+      type: 'splice',
+      index: idx,
+      removed: [cloneCueShallow(removed)],
+      inserted: [],
+    });
+    this.syncUndoFlags();
+    this.setCuesArray(next);
+    this.selectedUid = next[Math.min(idx, next.length - 1)]?.uid ?? null;
+    this.scheduleAutoSave(true);
+  }
+
+  autoFixOverlaps(): void {
+    const changes = planFixOverlaps(this.cues);
+    if (changes.length === 0) {
+      this.pushToast('info', this.isEnglish ? 'No overlapping cues found' : 'لا توجد تداخلات في التوقيت');
+      return;
+    }
+    for (const ch of changes) {
+      const cue = this.cues[ch.index];
+      cue.start = ch.nextStart;
+      cue.end = ch.nextEnd;
+      cue.start_formatted = formatSeconds(ch.nextStart);
+      cue.end_formatted = formatSeconds(ch.nextEnd);
+    }
+    this.undoHistory.push({ type: 'batch_time', changes });
+    this.syncUndoFlags();
+    this.notifyCuesMutated();
+    this.scheduleAutoSave(true);
+    this.pushToast(
+      'success',
+      this.isEnglish
+        ? `Fixed ${changes.length} overlapping cue(s)`
+        : `تم إصلاح ${changes.length} تداخل زمني تلقائياً`
+    );
+  }
+
+  // ===========================================================================
+  // Shift All & Shift Range
+  // ===========================================================================
+
+  shiftAllCues(deltaSec: number): void {
+    if (this.cues.length === 0) return;
+    const changes = [];
+    for (let i = 0; i < this.cues.length; i++) {
+      const c = this.cues[i];
+      const ns = Math.max(0, roundMs(c.start + deltaSec));
+      const ne = Math.max(roundMs(ns + 0.2), roundMs(c.end + deltaSec));
+      changes.push({
+        uid: c.uid,
+        index: i,
+        prevStart: c.start,
+        prevEnd: c.end,
+        nextStart: ns,
+        nextEnd: ne,
+      });
+      c.start = ns;
+      c.end = ne;
+      c.start_formatted = formatSeconds(ns);
+      c.end_formatted = formatSeconds(ne);
+    }
+    this.undoHistory.push({ type: 'batch_time', changes });
+    this.syncUndoFlags();
+    this.notifyCuesMutated();
+    this.scheduleAutoSave(true);
+  }
+
+  fillRangeFromSelection(edge: 'from' | 'to'): void {
+    const cue = this.activeCueObj;
+    if (!cue) return;
+    if (edge === 'from') this.rangeFrom = String(cue.id);
+    else this.rangeTo = String(cue.id);
+  }
+
+  applyRangeShift(): void {
+    const preview = this.rangeShiftPreview;
+    if (!preview.ready) return;
+    const { bounds, delta } = preview;
+    const changes = [];
+    for (let i = bounds.from - 1; i <= bounds.to - 1; i++) {
+      const c = this.cues[i];
+      const ns = Math.max(0, roundMs(c.start + delta));
+      const ne = Math.max(roundMs(ns + 0.2), roundMs(c.end + delta));
+      changes.push({
+        uid: c.uid,
+        index: i,
+        prevStart: c.start,
+        prevEnd: c.end,
+        nextStart: ns,
+        nextEnd: ne,
+      });
+      c.start = ns;
+      c.end = ne;
+      c.start_formatted = formatSeconds(ns);
+      c.end_formatted = formatSeconds(ne);
+    }
+    this.undoHistory.push({ type: 'batch_time', changes });
+    this.syncUndoFlags();
+    this.notifyCuesMutated();
+    this.scheduleAutoSave(true);
+
+    this.rangeShiftMsg = this.isEnglish
+      ? `Shifted #${bounds.from}–#${bounds.to} by ${delta > 0 ? '+' : ''}${delta}s`
+      : `تمت إزاحة #${bounds.from}–#${bounds.to} بمقدار ${delta > 0 ? '+' : ''}${delta}ث`;
+    if (this.rangeShiftTimer) clearTimeout(this.rangeShiftTimer);
+    this.rangeShiftTimer = setTimeout(() => {
+      this.rangeShiftMsg = '';
+    }, 3000);
+  }
+
+  // ===========================================================================
+  // Search, Find & Replace, Raw SRT Tab
+  // ===========================================================================
+
+  setSearchQuery(val: string): void {
+    this.searchQuery = val;
+    if (this.searchDebounceTimer) clearTimeout(this.searchDebounceTimer);
+    if (!val) {
+      this.debouncedSearchQuery = '';
+      return;
+    }
+    this.searchDebounceTimer = setTimeout(() => {
+      this.debouncedSearchQuery = val;
+    }, 90);
+  }
+
+  setFindText(val: string): void {
+    this.findText = val;
+    if (this.findDebounceTimer) clearTimeout(this.findDebounceTimer);
+    if (!val) {
+      this.debouncedFindText = '';
+      return;
+    }
+    this.findDebounceTimer = setTimeout(() => {
+      this.debouncedFindText = val;
+    }, 90);
+  }
+
+  toggleFindReplace(): void {
+    this.findReplaceOpen = !this.findReplaceOpen;
+    if (this.findReplaceOpen) {
+      setTimeout(() => this.findReplaceInputRef?.focus(), 20);
+    }
+  }
+
+  closeFindReplace(): void {
+    this.findReplaceOpen = false;
+  }
+
+  showFindMatches(): void {
+    if (!this.findText) return;
+    this.setSearchQuery(this.findText);
+    this.debouncedSearchQuery = this.findText;
+  }
+
+  replaceAllMatches(): void {
+    if (!this.findText) return;
+    const plan = planReplaceAll(
+      this.cues,
+      this.findText,
+      this.replaceText,
+      this.findCaseSensitive,
+      this.findWholeWord
+    );
+    if (plan.changes.length === 0) return;
+
+    for (const ch of plan.changes) {
+      this.cues[ch.index].text = ch.nextText;
+    }
+    this.undoHistory.push({ type: 'batch_text', changes: plan.changes });
+    this.syncUndoFlags();
+    this.notifyCuesMutated();
+    this.scheduleAutoSave(true);
+
+    this.replaceFlashMsg = this.isEnglish
+      ? `Replaced ${plan.totalMatches} match(es) across ${plan.touchedCues} cue(s)`
+      : `تم استبدال ${plan.totalMatches} مطابقة في ${plan.touchedCues} سطر`;
+    if (this.replaceFlashTimer) clearTimeout(this.replaceFlashTimer);
+    this.replaceFlashTimer = setTimeout(() => {
+      this.replaceFlashMsg = '';
+    }, 3500);
+  }
+
+  setTab(tab: ActiveTab): void {
+    if (this.activeTab === tab) return;
+    if (this.activeTab === 'raw' && this.rawSrtDirty) {
+      this.syncCuesFromRaw(false);
+    }
+    this.activeTab = tab;
+    if (tab === 'raw') {
+      this.setRawSrtProgrammatic(serializeCuesToSrt(this.cues, false));
+    }
+    this.persistConfig();
+  }
+
+  onRawSrtInput(): void {
+    if (this.rawTextareaRef) {
+      this.rawSrtText = this.rawTextareaRef.value;
+    }
+    this.rawSrtDirty = true;
+  }
+
+  syncCuesFromRaw(notifyToast = true): void {
+    const raw = this.rawTextareaRef ? this.rawTextareaRef.value : this.rawSrtText;
+    const parsed = parseSrtToCues(raw);
+    const prev = this.cues.map(cloneCueShallow);
+    this.undoHistory.push({
+      type: 'replace_all',
+      prevCues: prev,
+      nextCues: parsed.map(cloneCueShallow),
+    });
+    this.syncUndoFlags();
+    this.setCuesArray(parsed);
+    this.rawSrtDirty = false;
+    this.scheduleAutoSave(true);
+    if (notifyToast) {
+      this.pushToast(
+        'success',
+        this.isEnglish ? `Synced ${parsed.length} cues` : `تمت مزامنة ${parsed.length} سطر`
+      );
+    }
+  }
+
+  // ===========================================================================
+  // Undo / Redo & Navigation
+  // ===========================================================================
+
+  undo(): void {
+    const res = this.undoHistory.undo(this.cues);
+    if (!res.applied) return;
+    if (res.replacedAll) {
+      this.setCuesArray(res.replacedAll);
+    } else if (res.structureChanged) {
+      this.setCuesArray([...this.cues]);
+    } else {
+      this.notifyCuesMutated();
+    }
+    if (res.focusUid) this.selectedUid = res.focusUid;
+    this.syncUndoFlags();
+    this.scheduleAutoSave(true);
+  }
+
+  redo(): void {
+    const res = this.undoHistory.redo(this.cues);
+    if (!res.applied) return;
+    if (res.replacedAll) {
+      this.setCuesArray(res.replacedAll);
+    } else if (res.structureChanged) {
+      this.setCuesArray([...this.cues]);
+    } else {
+      this.notifyCuesMutated();
+    }
+    if (res.focusUid) this.selectedUid = res.focusUid;
+    this.syncUndoFlags();
+    this.scheduleAutoSave(true);
+  }
+
+  requestScrollToVisibleIndex(index: number): void {
+    this.scrollToken += 1;
+    this.scrollRequest = { index, token: this.scrollToken };
+  }
+
+  navigateCue(delta: -1 | 1): void {
+    const list = this.filteredIndices;
+    if (list.length === 0) return;
+    const curCueIdx = this.selectedCueIndex;
+    const curVis = list.indexOf(curCueIdx);
+    const nextVis =
+      curVis === -1 ? 0 : Math.max(0, Math.min(list.length - 1, curVis + delta));
+    const nextCue = this.cues[list[nextVis]];
+    if (!nextCue) return;
+    this.selectedUid = nextCue.uid;
+    this.activeUid = nextCue.uid;
+    this.requestScrollToVisibleIndex(nextVis);
+  }
+
+  handleCueTextareaKeydown(e: KeyboardEvent, cue: Cue): void {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      this.playCueSegment(cue);
+    } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      this.navigateCue(e.key === 'ArrowDown' ? 1 : -1);
+    }
+  }
+
+  handleGlobalShortcuts(e: KeyboardEvent): void {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const target = e.target as HTMLElement | null;
+    const inEditable =
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable);
+
+    if (ctrl && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      this.showCommandPalette = !this.showCommandPalette;
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (this.showCommandPalette) {
+        this.showCommandPalette = false;
+        return;
+      }
+      if (this.showShortcutsModal) {
+        this.showShortcutsModal = false;
+        return;
+      }
+      if (this.showModelManager) {
+        this.showModelManager = false;
+        return;
+      }
+      if (this.showSettingsModal) {
+        this.showSettingsModal = false;
+        return;
+      }
+      if (this.findReplaceOpen) {
+        this.closeFindReplace();
+        return;
+      }
+    }
+
+    if (ctrl && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void this.quickSaveSrt();
+      return;
+    }
+
+    if (ctrl && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      void this.pickAndOpenMedia();
+      return;
+    }
+
+    if (ctrl && e.key.toLowerCase() === 'f' && this.cues.length > 0) {
+      e.preventDefault();
+      this.findReplaceOpen = true;
+      setTimeout(() => this.findReplaceInputRef?.focus(), 20);
+      return;
+    }
+
+    if (ctrl && e.key.toLowerCase() === 'z' && !inEditable) {
+      e.preventDefault();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+
+    if (ctrl && e.key.toLowerCase() === 'y' && !inEditable) {
+      e.preventDefault();
+      this.redo();
+      return;
+    }
+
+    if (inEditable) return;
+
+    if (e.key === '?' && !ctrl) {
+      e.preventDefault();
+      this.showShortcutsModal = !this.showShortcutsModal;
+    } else if (e.code === 'Space' && this.mediaUrl) {
+      e.preventDefault();
+      this.togglePlay();
+    } else if (e.key === 'Enter' && this.activeCueObj) {
+      e.preventDefault();
+      this.playCueSegment(this.activeCueObj);
+    } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      this.navigateCue(e.key === 'ArrowDown' ? 1 : -1);
+    } else if (e.key === 'ArrowLeft' && this.mediaUrl) {
+      e.preventDefault();
+      this.seekRelative(-2);
+    } else if (e.key === 'ArrowRight' && this.mediaUrl) {
+      e.preventDefault();
+      this.seekRelative(2);
+    }
+  }
+
+  async clearBackendLogs(): Promise<void> {
+    await api.clearLogs();
+    this.logs = [];
+  }
+}
+
+export const studio = new StudioState();
