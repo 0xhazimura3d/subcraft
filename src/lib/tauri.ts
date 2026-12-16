@@ -423,6 +423,14 @@ export async function clearLogs(): Promise<void> {
   return invoke<void>('clear_logs');
 }
 
+export async function logAppEvent(source: string, level: string, message: string): Promise<void> {
+  try {
+    await invoke<void>('log_app_event', { source, level, message });
+  } catch {
+    // ignore outside desktop
+  }
+}
+
 export async function getTelemetry(): Promise<TelemetrySnapshot> {
   return invoke<TelemetrySnapshot>('get_telemetry');
 }

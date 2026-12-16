@@ -96,6 +96,12 @@
         run: () => (studio.showSettingsModal = true),
       },
       {
+        id: 'check-updates',
+        label: en ? 'Check for App Updates' : 'التحقق من تحديثات التطبيق',
+        hint: `v${studio.appVersion}`,
+        run: () => void studio.checkForUpdates({ silent: false }),
+      },
+      {
         id: 'shortcuts',
         label: en ? 'Keyboard Shortcuts Reference' : 'دليل اختصارات لوحة المفاتيح',
         shortcut: '?',

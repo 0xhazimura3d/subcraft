@@ -571,6 +571,16 @@ pub fn clear_logs(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+pub fn log_app_event(
+    source: String,
+    level: String,
+    message: String,
+    state: State<'_, AppState>,
+) {
+    state.logs.log(&source, &level, message);
+}
+
+#[tauri::command]
 pub fn get_telemetry(state: State<'_, AppState>) -> TelemetrySnapshot {
     let (loaded_id, loaded_name) = state.whisper.loaded_model_info();
     TelemetrySnapshot {

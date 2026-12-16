@@ -12,6 +12,7 @@
   import ShortcutsModal from './components/overlays/ShortcutsModal.svelte';
   import Titlebar from './components/layout/Titlebar.svelte';
   import ToastStack from './components/overlays/ToastStack.svelte';
+  import UpdateModal from './components/overlays/UpdateModal.svelte';
   import VideoPreview from './components/media/VideoPreview.svelte';
   import WaveformTimeline from './components/media/WaveformTimeline.svelte';
   import WelcomeDashboard from './components/layout/WelcomeDashboard.svelte';
@@ -175,4 +176,5 @@
 <SettingsModal />
 <CommandPalette />
 <ShortcutsModal />
+<UpdateModal />
 <ToastStack />

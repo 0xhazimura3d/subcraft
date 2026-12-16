@@ -80,8 +80,13 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
         .manage(state)
         .setup(move |app| {
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
+
             logs.attach_app(app.handle().clone());
 
             // Background idle RAM watchdog (checks every 30s)
@@ -187,6 +192,7 @@ pub fn run() {
             commands::clear_finished_batch_items,
             commands::get_logs,
             commands::clear_logs,
+            commands::log_app_event,
             commands::get_telemetry,
         ])
         .run(tauri::generate_context!())

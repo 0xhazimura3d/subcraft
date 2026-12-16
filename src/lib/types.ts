@@ -202,6 +202,31 @@ export interface DesktopConfig {
   autoExportBatchSrt: boolean;
   minimizeToTray: boolean;
   notifyOnComplete: boolean;
+  autoCheckUpdates: boolean;
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'ready-to-restart'
+  | 'error';
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  version: string;
+  date: string | null;
+  body: string | null;
+  releaseUrl: string;
+}
+
+export interface UpdateProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
 }
 
 export interface RangeBounds {

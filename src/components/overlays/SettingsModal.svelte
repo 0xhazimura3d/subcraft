@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, ChevronDown, Cpu, Monitor, Sliders, X } from 'lucide-svelte';
+  import { ArrowUpCircle, Check, ChevronDown, Cpu, Monitor, RefreshCw, Sliders, X } from 'lucide-svelte';
   import { clickOutside } from '../../lib/actions';
   import { studio } from '../../lib/studio.svelte';
 
@@ -296,6 +296,87 @@
                 </div>
               </div>
             </label>
+
+            <!-- Software Updates Section -->
+            <div class="rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border p-3.5 space-y-3">
+              <div class="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div class="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <span>{studio.isEnglish ? 'App Updates' : 'تحديثات التطبيق'}</span>
+                    <span dir="ltr" class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-studio-elevated text-slate-600 dark:text-slate-300">
+                      v{studio.appVersion}
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">
+                    {#if studio.availableUpdate}
+                      <span class="text-emerald-600 dark:text-emerald-400 font-bold">
+                        {studio.isEnglish
+                          ? `Version v${studio.availableUpdate.version} is ready to install`
+                          : `الإصدار v${studio.availableUpdate.version} جاهز للتثبيت`}
+                      </span>
+                    {:else if studio.updatePhase === 'checking'}
+                      {studio.isEnglish ? 'Checking for updates...' : 'جارٍ التحقق من التحديثات...'}
+                    {:else if studio.updatePhase === 'up-to-date'}
+                      {studio.isEnglish ? 'You are on the latest version.' : 'أنت تستخدم أحدث إصدار.'}
+                    {:else if studio.updatePhase === 'error' && studio.updateError}
+                      <span class="text-red-500">{studio.updateError}</span>
+                    {:else}
+                      {studio.isEnglish
+                        ? 'Check GitHub Releases for signed SubCraft updates.'
+                        : 'التحقق من وجود إصدارات جديدة موقّعة على GitHub.'}
+                    {/if}
+                  </div>
+                </div>
+
+                {#if studio.availableUpdate}
+                  <button
+                    type="button"
+                    onclick={() => {
+                      studio.showSettingsModal = false;
+                      studio.showUpdateModal = true;
+                    }}
+                    class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 transition shrink-0"
+                  >
+                    <ArrowUpCircle class="w-3.5 h-3.5" />
+                    <span>{studio.isEnglish ? `Update to v${studio.availableUpdate.version}` : `التحديث إلى v${studio.availableUpdate.version}`}</span>
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    onclick={() => void studio.checkForUpdates({ silent: false })}
+                    disabled={studio.updatePhase === 'checking' || studio.isUpdateBusy}
+                    class="px-3 py-1.5 rounded-lg bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border hover:border-brand-500/60 text-slate-700 dark:text-slate-200 font-bold flex items-center gap-1.5 disabled:opacity-40 transition shrink-0"
+                  >
+                    <RefreshCw class="w-3.5 h-3.5 {studio.updatePhase === 'checking' ? 'animate-spin' : ''}" />
+                    <span>{studio.isEnglish ? 'Check for Updates' : 'التحقق من التحديثات'}</span>
+                  </button>
+                {/if}
+              </div>
+
+              <label class="flex items-start gap-2.5 pt-2 border-t border-slate-200/70 dark:border-studio-border cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={studio.autoCheckUpdates}
+                  onchange={(e) => {
+                    studio.autoCheckUpdates = e.currentTarget.checked;
+                    studio.persistConfig();
+                  }}
+                  class="mt-0.5 rounded text-brand-600"
+                />
+                <div>
+                  <div class="font-bold text-slate-800 dark:text-slate-100">
+                    {studio.isEnglish
+                      ? 'Automatically check for updates on launch'
+                      : 'التحقق من التحديثات تلقائياً عند فتح التطبيق'}
+                  </div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">
+                    {studio.isEnglish
+                      ? 'Silently checks GitHub Releases in the background; never downloads without your approval.'
+                      : 'يتحقق بصمت من الإصدارات الجديدة ولا يقوم بتنزيل أي شيء بدون موافقتك.'}
+                  </div>
+                </div>
+              </label>
+            </div>
           </div>
         {/if}
       </div>

@@ -30,11 +30,25 @@ import type {
   SpeedPreset,
   TelemetrySnapshot,
   ToastItem,
+  UpdatePhase,
+  UpdateProgress,
+  AppUpdateInfo,
   VersionMeta,
   VideoPreviewMode,
   WaveformPeaksData,
 } from './types';
 import { cloneCueShallow, UndoHistory } from './undo';
+import {
+  checkForAppUpdate,
+  computeDownloadPercent,
+  formatUpdateError,
+  getAppVersion,
+  GITHUB_RELEASES_BASE_URL,
+  openExternalUrl,
+  relaunchApp,
+  releaseUrlForVersion,
+  type Update,
+} from './updater';
 
 const FALLBACK_DIALECT: DialectInfo = {
   id: 'egyptian',
@@ -66,6 +80,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   autoExportBatchSrt: true,
   minimizeToTray: false,
   notifyOnComplete: true,
+  autoCheckUpdates: true,
 };
 
 const SETTINGS_KEY = 'desktop_config_v2';
@@ -113,6 +128,22 @@ export class StudioState {
   showModelManager = $state(false);
   showCommandPalette = $state(false);
   showShortcutsModal = $state(false);
+  showUpdateModal = $state(false);
+
+  // --- App Version & Auto-Updater ---
+  appVersion = $state('1.0.0');
+  autoCheckUpdates = $state(DEFAULT_DESKTOP_CONFIG.autoCheckUpdates);
+  updatePhase = $state<UpdatePhase>('idle');
+  availableUpdate = $state<AppUpdateInfo | null>(null);
+  updateProgress = $state<UpdateProgress>({
+    downloadedBytes: 0,
+    totalBytes: null,
+    percent: null,
+  });
+  updateError = $state<string | null>(null);
+  lastUpdateCheckAt = $state<number | null>(null);
+  private pendingUpdateHandle: Update | null = null;
+  private startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
 
   // --- Floating Toast Notifications ---
   toasts = $state<ToastItem[]>([]);
@@ -352,6 +383,10 @@ export class StudioState {
     return this.batchItems.filter((i) => i.status === 'pending' || i.status === 'running').length;
   });
 
+  isUpdateBusy = $derived.by<boolean>(() => {
+    return this.updatePhase === 'downloading' || this.updatePhase === 'installing';
+  });
+
   // ===========================================================================
   // O(1) Cue Helpers
   // ===========================================================================
@@ -410,6 +445,7 @@ export class StudioState {
     } catch {
       // ignore outside desktop
     }
+    this.appVersion = await getAppVersion();
 
     // 1. Load persisted DesktopConfig from SQLite
     await this.loadConfigFromDb();
@@ -504,11 +540,27 @@ export class StudioState {
     } catch {
       // stay on Welcome Dashboard
     }
+
+    // 6. Quietly check for app updates shortly after startup
+    if (this.autoCheckUpdates) {
+      this.startupUpdateTimer = setTimeout(() => {
+        this.startupUpdateTimer = null;
+        void this.checkForUpdates({ silent: true });
+      }, 3000);
+    }
   }
 
   destroy(): void {
     this.stopPlaybackRaf();
     if (this.telemetryTimer) clearInterval(this.telemetryTimer);
+    if (this.startupUpdateTimer) {
+      clearTimeout(this.startupUpdateTimer);
+      this.startupUpdateTimer = null;
+    }
+    if (this.pendingUpdateHandle) {
+      void this.pendingUpdateHandle.close().catch(() => {});
+      this.pendingUpdateHandle = null;
+    }
     for (const un of this.unlisteners) {
       try {
         un();
@@ -547,6 +599,7 @@ export class StudioState {
       this.autoExportBatchSrt = parsed.autoExportBatchSrt ?? DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt;
       this.minimizeToTray = parsed.minimizeToTray ?? DEFAULT_DESKTOP_CONFIG.minimizeToTray;
       this.notifyOnComplete = parsed.notifyOnComplete ?? DEFAULT_DESKTOP_CONFIG.notifyOnComplete;
+      this.autoCheckUpdates = parsed.autoCheckUpdates ?? DEFAULT_DESKTOP_CONFIG.autoCheckUpdates;
     } catch (e) {
       console.error('Failed to load desktop settings:', e);
     }
@@ -573,6 +626,7 @@ export class StudioState {
       autoExportBatchSrt: this.autoExportBatchSrt,
       minimizeToTray: this.minimizeToTray,
       notifyOnComplete: this.notifyOnComplete,
+      autoCheckUpdates: this.autoCheckUpdates,
     };
     void api.setSetting(SETTINGS_KEY, JSON.stringify(cfg));
   }
@@ -655,6 +709,7 @@ export class StudioState {
     this.cpuThreads = Math.min(4, this.telemetry.physical_cores || 4);
     this.useVad = true;
     this.autoUnloadMinutes = 5;
+    this.autoCheckUpdates = DEFAULT_DESKTOP_CONFIG.autoCheckUpdates;
     if (this.mediaElement) this.mediaElement.playbackRate = 1.0;
     this.updatePromptForDialect(true);
     void api.setAutoUnloadMinutes(5);
@@ -2395,6 +2450,10 @@ export class StudioState {
         this.showSettingsModal = false;
         return;
       }
+      if (this.showUpdateModal && !this.isUpdateBusy) {
+        this.showUpdateModal = false;
+        return;
+      }
       if (this.findReplaceOpen) {
         this.closeFindReplace();
         return;
@@ -2459,6 +2518,232 @@ export class StudioState {
   async clearBackendLogs(): Promise<void> {
     await api.clearLogs();
     this.logs = [];
+  }
+
+  // ===========================================================================
+  // Auto-Updater (Tauri v2 Signed Releases)
+  // ===========================================================================
+
+  private async releasePendingUpdateHandle(): Promise<void> {
+    if (this.pendingUpdateHandle) {
+      const handle = this.pendingUpdateHandle;
+      this.pendingUpdateHandle = null;
+      try {
+        await handle.close();
+      } catch {
+        // ignore already closed
+      }
+    }
+  }
+
+  closeUpdateModal(): void {
+    if (this.isUpdateBusy) return;
+    this.showUpdateModal = false;
+  }
+
+  async openUpdateReleasePage(): Promise<void> {
+    const url = this.availableUpdate?.releaseUrl ?? GITHUB_RELEASES_BASE_URL;
+    try {
+      await openExternalUrl(url);
+    } catch (e) {
+      this.pushToast(
+        'error',
+        this.isEnglish ? 'Could not open release page' : 'تعذر فتح صفحة الإصدارات',
+        { detail: String(e) }
+      );
+    }
+  }
+
+  async checkForUpdates(opts: { silent?: boolean } = {}): Promise<void> {
+    const silent = Boolean(opts.silent);
+    if (
+      this.updatePhase === 'checking' ||
+      this.updatePhase === 'downloading' ||
+      this.updatePhase === 'installing'
+    ) {
+      return;
+    }
+
+    this.updatePhase = 'checking';
+    this.updateError = null;
+    this.updateProgress = { downloadedBytes: 0, totalBytes: null, percent: null };
+
+    try {
+      const update = await checkForAppUpdate();
+      this.lastUpdateCheckAt = Date.now();
+
+      if (update) {
+        await this.releasePendingUpdateHandle();
+        this.pendingUpdateHandle = update;
+        this.availableUpdate = {
+          currentVersion: update.currentVersion || this.appVersion,
+          version: update.version,
+          date: update.date ?? null,
+          body: update.body?.trim() ? update.body.trim() : null,
+          releaseUrl: releaseUrlForVersion(update.version),
+        };
+        this.updatePhase = 'available';
+
+        void api.logAppEvent(
+          'Updater',
+          'INFO',
+          `Update available: v${update.version} (current v${update.currentVersion})`
+        );
+
+        if (silent) {
+          this.pushToast(
+            'info',
+            this.isEnglish
+              ? `SubCraft v${update.version} is available`
+              : `يتوفر إصدار جديد: ساب كرافت v${update.version}`,
+            {
+              detail: this.isEnglish
+                ? `You are running v${update.currentVersion}. Click below to review notes and update.`
+                : `نسختك الحالية v${update.currentVersion}. اضغط أدناه لعرض التحديث وتثبيته.`,
+              actionLabel: this.isEnglish ? 'View Update' : 'عرض التحديث',
+              onAction: () => {
+                this.showUpdateModal = true;
+              },
+              durationMs: 12000,
+            }
+          );
+        } else {
+          this.showUpdateModal = true;
+        }
+      } else {
+        await this.releasePendingUpdateHandle();
+        this.availableUpdate = null;
+        this.updatePhase = 'up-to-date';
+        void api.logAppEvent('Updater', 'INFO', `SubCraft is up to date (v${this.appVersion})`);
+
+        if (!silent) {
+          this.pushToast(
+            'success',
+            this.isEnglish
+              ? `SubCraft v${this.appVersion} is up to date`
+              : `أنت تستخدم أحدث إصدار من ساب كرافت (v${this.appVersion})`
+          );
+        }
+      }
+    } catch (e) {
+      const friendly = formatUpdateError(e, this.isEnglish);
+      void api.logAppEvent('Updater', silent ? 'WARN' : 'ERROR', `Update check failed: ${String(e)}`);
+
+      if (silent) {
+        // Keep local-first startup quiet if user is offline or no manifest exists yet
+        this.updatePhase = this.availableUpdate ? 'available' : 'idle';
+      } else {
+        this.updatePhase = 'error';
+        this.updateError = friendly;
+        this.pushToast(
+          'error',
+          this.isEnglish ? 'Update check failed' : 'فشل التحقق من التحديثات',
+          { detail: friendly }
+        );
+      }
+    }
+  }
+
+  async installAvailableUpdate(): Promise<void> {
+    if (this.isUpdateBusy) return;
+
+    if (this.isTranscribing || this.batchRunning) {
+      this.pushToast(
+        'warn',
+        this.isEnglish
+          ? 'Finish active transcription before updating'
+          : 'أنهِ التفريغ الجاري قبل التحديث',
+        {
+          detail: this.isEnglish
+            ? 'Updating restarts SubCraft. Please wait for transcription or the batch queue to finish.'
+            : 'سيتم إعادة تشغيل التطبيق بعد التحديث. يرجى انتظار انتهاء التفريغ أو قائمة الدفعة.',
+        }
+      );
+      return;
+    }
+
+    if (!this.pendingUpdateHandle || !this.availableUpdate) {
+      await this.checkForUpdates({ silent: false });
+      return;
+    }
+
+    const handle = this.pendingUpdateHandle;
+    const targetVersion = this.availableUpdate.version;
+
+    // Save any pending cue edits to SQLite before downloading & restarting
+    await this.flushActiveVersionToDb();
+
+    this.updatePhase = 'downloading';
+    this.updateError = null;
+    this.updateProgress = { downloadedBytes: 0, totalBytes: null, percent: 0 };
+    void api.logAppEvent('Updater', 'INFO', `Downloading SubCraft v${targetVersion}...`);
+
+    try {
+      let downloaded = 0;
+      let total: number | null = null;
+
+      await handle.download((ev) => {
+        if (ev.event === 'Started') {
+          total = ev.data.contentLength ?? null;
+          this.updateProgress = {
+            downloadedBytes: 0,
+            totalBytes: total,
+            percent: computeDownloadPercent(0, total),
+          };
+        } else if (ev.event === 'Progress') {
+          downloaded += ev.data.chunkLength;
+          this.updateProgress = {
+            downloadedBytes: downloaded,
+            totalBytes: total,
+            percent: computeDownloadPercent(downloaded, total),
+          };
+        } else if (ev.event === 'Finished') {
+          this.updateProgress = {
+            downloadedBytes: total ?? downloaded,
+            totalBytes: total,
+            percent: 100,
+          };
+        }
+      });
+
+      this.updatePhase = 'installing';
+      void api.logAppEvent('Updater', 'INFO', `Installing SubCraft v${targetVersion}...`);
+
+      await handle.install();
+
+      this.updatePhase = 'ready-to-restart';
+      this.pendingUpdateHandle = null;
+      void api.logAppEvent(
+        'Updater',
+        'SUCCESS',
+        `Installed SubCraft v${targetVersion}; restarting application...`
+      );
+
+      await this.restartAfterUpdate();
+    } catch (e) {
+      const friendly = formatUpdateError(e, this.isEnglish);
+      this.updatePhase = 'error';
+      this.updateError = friendly;
+      void api.logAppEvent('Updater', 'ERROR', `Update install failed: ${String(e)}`);
+      this.pushToast(
+        'error',
+        this.isEnglish ? 'Update installation failed' : 'فشل تثبيت التحديث',
+        { detail: friendly }
+      );
+    }
+  }
+
+  async restartAfterUpdate(): Promise<void> {
+    await this.flushActiveVersionToDb();
+    try {
+      await relaunchApp();
+    } catch (e) {
+      this.updatePhase = 'ready-to-restart';
+      this.updateError = this.isEnglish
+        ? 'Update installed! Please close and reopen SubCraft to finish applying it.'
+        : 'تم تثبيت التحديث بنجاح! يرجى إغلاق التطبيق وإعادة فتحه لتطبيق النسخة الجديدة.';
+      void api.logAppEvent('Updater', 'WARN', `Automatic relaunch failed: ${String(e)}`);
+    }
   }
 }
 

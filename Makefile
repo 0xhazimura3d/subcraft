@@ -44,7 +44,14 @@ dev: ## Launch SubCraft in development mode
 	$(TAURI_BIN) dev
 
 build: ## Build production desktop binary & installers (AppImage/RPM/DEB)
-	NO_STRIP=true $(TAURI_BIN) build
+	@if [ -n "$$TAURI_SIGNING_PRIVATE_KEY" ]; then \
+		NO_STRIP=true $(TAURI_BIN) build; \
+	elif [ -f "$$HOME/.tauri/subcraft.key" ]; then \
+		TAURI_SIGNING_PRIVATE_KEY="$$(cat "$$HOME/.tauri/subcraft.key")" NO_STRIP=true $(TAURI_BIN) build; \
+	else \
+		echo "ℹ️  No signing key found; building unsigned local bundles (set TAURI_SIGNING_PRIVATE_KEY to sign)."; \
+		NO_STRIP=true $(TAURI_BIN) build --config '{"bundle":{"createUpdaterArtifacts":false}}'; \
+	fi
 
 check: ## Type-check Svelte 5 frontend and cargo check Rust backend
 	npm run check

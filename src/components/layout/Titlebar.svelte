@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    ArrowUpCircle,
     Camera,
     ChevronDown,
     Clock,
@@ -10,6 +11,7 @@
     Download,
     Film,
     ListVideo,
+    Loader2,
     Maximize2,
     Minimize2,
     Minus,
@@ -162,8 +164,48 @@
     {/if}
   </div>
 
-  <!-- End: RAM/Model Pill, History, Quick-Save & Export, Command Palette, Settings, Theme/Lang, Window Controls -->
+  <!-- End: Update Badge, RAM/Model Pill, History, Quick-Save & Export, Command Palette, Settings, Theme/Lang, Window Controls -->
   <div class="no-drag flex items-center gap-1">
+    <!-- App Update Available / Progress Pill -->
+    {#if studio.availableUpdate || studio.updatePhase === 'downloading' || studio.updatePhase === 'installing' || studio.updatePhase === 'ready-to-restart'}
+      <button
+        type="button"
+        onclick={() => (studio.showUpdateModal = true)}
+        class="px-2 py-1 rounded-lg text-xs font-bold border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5 transition"
+        title={studio.isEnglish
+          ? `Update available: v${studio.availableUpdate?.version ?? ''}`
+          : `يتوفر تحديث جديد: v${studio.availableUpdate?.version ?? ''}`}
+      >
+        {#if studio.isUpdateBusy}
+          <Loader2 class="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span dir="ltr" class="font-mono text-[11px]">
+            {#if studio.updatePhase === 'installing'}
+              {studio.isEnglish ? 'Installing' : 'تثبيت'}
+            {:else if studio.updateProgress.percent !== null}
+              {studio.updateProgress.percent}%
+            {:else}
+              ...
+            {/if}
+          </span>
+        {:else}
+          <span class="relative flex h-2 w-2 shrink-0">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          </span>
+          <ArrowUpCircle class="w-3.5 h-3.5 shrink-0" />
+          <span class="hidden lg:inline">
+            {studio.updatePhase === 'ready-to-restart'
+              ? studio.isEnglish
+                ? 'Restart'
+                : 'إعادة تشغيل'
+              : studio.isEnglish
+                ? `v${studio.availableUpdate?.version}`
+                : `تحديث v${studio.availableUpdate?.version}`}
+          </span>
+        {/if}
+      </button>
+    {/if}
+
     <!-- Model & RAM Status Pill -->
     <div class="relative" use:clickOutside={() => (modelMenuOpen = false)}>
       <button
