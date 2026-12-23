@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { studio } from '../../lib/studio.svelte';
   import { createVirtualList } from '../../lib/virtualizer.svelte';
   import CueCard from './CueCard.svelte';
 
   let scrollEl: HTMLDivElement | null = $state(null);
+  let lastHandledScrollToken = 0;
 
   const virtualizer = createVirtualList({
     getCount: () => studio.filteredIndices.length,
@@ -23,18 +24,35 @@
   });
 
   $effect(() => {
-    const _len = studio.filteredIndices.length;
-    const _first = studio.filteredIndices[0];
-    const _last = studio.filteredIndices[_len - 1];
+    const indices = studio.filteredIndices;
+    const _len = indices.length;
+    const _first = indices[0];
+    const _last = indices[_len - 1];
     void _first;
     void _last;
-    virtualizer.syncOptions();
+    untrack(() => {
+      const beforeTop = scrollEl?.scrollTop ?? 0;
+      virtualizer.syncOptions();
+      studio.trace('List', 'syncOptions', {
+        count: _len,
+        scrollTopBefore: Math.round(beforeTop),
+        scrollTopAfter: Math.round(scrollEl?.scrollTop ?? 0),
+      });
+    });
   });
 
   $effect(() => {
     const req = studio.scrollRequest;
-    if (!req) return;
-    virtualizer.scrollToIndex(req.index, { align: 'auto', behavior: 'auto' });
+    if (!req || req.token === lastHandledScrollToken) return;
+    lastHandledScrollToken = req.token;
+    untrack(() => {
+      studio.trace('List', 'scrollToIndex', {
+        index: req.index,
+        token: req.token,
+        scrollTopBefore: Math.round(scrollEl?.scrollTop ?? 0),
+      });
+      virtualizer.scrollToIndex(req.index, { align: 'auto', behavior: 'auto' });
+    });
   });
 
   function measureRow(node: HTMLElement) {
@@ -90,6 +108,7 @@
               contentRev={studio.cuesContentRev}
               isSelected={studio.selectedUid === cue.uid}
               isActivePlayback={studio.activeUid === cue.uid && studio.isPlaying}
+              canSplitAtPlayhead={studio.splitableCueUid === cue.uid}
               isEnglish={studio.isEnglish}
               maxChars={studio.maxChars}
             />

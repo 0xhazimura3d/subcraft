@@ -10,12 +10,21 @@
     contentRev: number;
     isSelected: boolean;
     isActivePlayback: boolean;
+    canSplitAtPlayhead: boolean;
     isEnglish: boolean;
     maxChars: number;
   }
 
-  let { cue, nextCue, contentRev, isSelected, isActivePlayback, isEnglish, maxChars }: Props =
-    $props();
+  let {
+    cue,
+    nextCue,
+    contentRev,
+    isSelected,
+    isActivePlayback,
+    canSplitAtPlayhead,
+    isEnglish,
+    maxChars,
+  }: Props = $props();
 
   let textareaEl: HTMLTextAreaElement | null = $state(null);
   let liveText = $state('');
@@ -44,10 +53,6 @@
     void contentRev;
     return evaluateCueQc({ ...cue, text: liveText }, nextCue, maxChars);
   });
-
-  const canSplitAtPlayhead = $derived(
-    studio.currentTime > cue.start + 0.2 && studio.currentTime < cue.end - 0.2
-  );
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -187,7 +192,7 @@
       oninput={handleTextInput}
       onkeydown={(e) => studio.handleCueTextareaKeydown(e, cue)}
       rows="2"
-      class="w-full bg-slate-50/80 dark:bg-studio-bg border border-slate-200/80 dark:border-studio-border rounded-lg px-3 py-1.5 text-[15px] font-bold text-slate-800 dark:text-slate-100 leading-relaxed outline-none focus:border-brand-500 transition-colors resize-none select-text"
+      class="w-full bg-slate-50/80 dark:bg-studio-bg border border-slate-200/80 dark:border-studio-border rounded-lg px-3 py-1.5 text-[15px] font-semibold text-slate-800 dark:text-slate-100 leading-[1.85] outline-none focus:border-brand-500 transition-colors resize-none select-text"
     ></textarea>
 
     <div class="flex items-center justify-between gap-2 text-[11px] flex-wrap">

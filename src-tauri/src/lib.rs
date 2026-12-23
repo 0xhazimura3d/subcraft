@@ -4,6 +4,7 @@ pub mod db;
 pub mod dialects;
 pub mod logs;
 pub mod media;
+pub mod media_server;
 pub mod models;
 pub mod srt;
 pub mod whisper_engine;
@@ -12,6 +13,7 @@ use crate::batch::BatchRunner;
 use crate::commands::AppState;
 use crate::db::Database;
 use crate::logs::LogStore;
+use crate::media_server::MediaServer;
 use crate::models::DownloadManager;
 use crate::whisper_engine::WhisperEngine;
 use std::path::PathBuf;
@@ -53,6 +55,9 @@ pub fn run() {
     let downloads = Arc::new(DownloadManager::default());
     let batch = Arc::new(BatchRunner::default());
     let logs = Arc::new(LogStore::default());
+    let media_server = Arc::new(
+        MediaServer::start().expect("Failed to start SubCraft local HTTP media server"),
+    );
 
     logs.log(
         "Core",
@@ -72,6 +77,7 @@ pub fn run() {
         downloads,
         batch: Arc::clone(&batch),
         logs: Arc::clone(&logs),
+        media_server,
         minimize_to_tray: AtomicBool::new(false),
     };
 
@@ -162,6 +168,7 @@ pub fn run() {
             commands::delete_model,
             commands::probe_media_file,
             commands::allow_asset_file,
+            commands::register_media_file,
             commands::get_waveform_peaks,
             commands::transcribe_file_stream,
             commands::cancel_transcription,
@@ -173,6 +180,7 @@ pub fn run() {
             commands::create_project,
             commands::rename_project,
             commands::delete_project,
+            commands::delete_project_export,
             commands::update_project_media,
             commands::create_version,
             commands::save_version_cues,

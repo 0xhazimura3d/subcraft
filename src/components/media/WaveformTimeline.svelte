@@ -20,22 +20,31 @@
   } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import { clickOutside } from '../../lib/actions';
-  import { formatPlayerTime, roundMs } from '../../lib/srt';
+  import { findFirstVisibleCueIndex, formatPlayerTime, roundMs } from '../../lib/srt';
   import { studio } from '../../lib/studio.svelte';
   import type { Cue } from '../../lib/types';
 
   let containerEl: HTMLDivElement | null = $state(null);
   let canvasEl: HTMLCanvasElement | null = $state(null);
-  let scrollLeft = $state(0);
-  let viewportWidth = $state(800);
-  let canvasHeight = $state(112);
+  // Non-reactive canvas viewport state to avoid Svelte churn during scroll/playback
+  let scrollLeft = 0;
+  let viewportWidth = 800;
+  let canvasHeight = 112;
+
+  // Two-layer offscreen caches: static (ruler + cues + unplayed bars) & played bars
+  let staticCanvas: HTMLCanvasElement | null = null;
+  let playedCanvas: HTMLCanvasElement | null = null;
+  let hasDrawnPeaks = false;
+  let staticDirty = true;
+  let pendingRaf = 0;
 
   // Drag state
   type DragMode =
     | null
-    | { kind: 'scrub' }
+    | { kind: 'scrub'; rectLeft: number }
     | {
         kind: 'edge';
+        rectLeft: number;
         uid: string;
         edge: 'start' | 'end';
         origStart: number;
@@ -61,7 +70,9 @@
     return Math.max(mediaDur, lastCueEnd, 10);
   });
 
-  const totalWidthPx = $derived(Math.max(viewportWidth, Math.ceil(effectiveDuration * studio.waveformZoom)));
+  function totalWidthPx(): number {
+    return Math.max(viewportWidth, Math.ceil(effectiveDuration * studio.waveformZoom));
+  }
 
   function timeToX(t: number): number {
     return t * studio.waveformZoom - scrollLeft;
@@ -72,24 +83,40 @@
   }
 
   function clampScroll(next: number): number {
-    const maxScroll = Math.max(0, totalWidthPx - viewportWidth);
+    const maxScroll = Math.max(0, totalWidthPx() - viewportWidth);
     return Math.max(0, Math.min(maxScroll, next));
   }
 
-  function hitTestEdge(clientX: number): {
+  function scheduleRender(invalidateStatic = false): void {
+    if (invalidateStatic) {
+      staticDirty = true;
+    }
+    if (pendingRaf === 0 && canvasEl) {
+      pendingRaf = requestAnimationFrame(renderNow);
+    }
+  }
+
+  function renderNow(): void {
+    pendingRaf = 0;
+    drawFrame();
+  }
+
+  function hitTestEdgeAtX(x: number): {
     cue: Cue;
     index: number;
     edge: 'start' | 'end';
   } | null {
-    if (!canvasEl) return null;
-    const rect = canvasEl.getBoundingClientRect();
-    const x = clientX - rect.left;
     const cues = studio.cues;
-    for (let i = 0; i < cues.length; i++) {
+    if (cues.length === 0) return null;
+    const zoom = studio.waveformZoom;
+    const marginSec = (EDGE_HIT_PX + 2) / zoom;
+    const t = xToTime(x);
+    const startIdx = findFirstVisibleCueIndex(cues, Math.max(0, t - marginSec));
+    for (let i = startIdx; i < cues.length; i++) {
       const c = cues[i];
+      if (c.start > t + marginSec) break;
       const sx = timeToX(c.start);
       const ex = timeToX(c.end);
-      if (ex < -20 || sx > viewportWidth + 20) continue;
       if (Math.abs(x - sx) <= EDGE_HIT_PX) return { cue: c, index: i, edge: 'start' };
       if (Math.abs(x - ex) <= EDGE_HIT_PX) return { cue: c, index: i, edge: 'end' };
     }
@@ -97,11 +124,15 @@
   }
 
   function findCueAtX(x: number): { cue: Cue; index: number } | null {
-    const t = xToTime(x);
     const cues = studio.cues;
-    for (let i = 0; i < cues.length; i++) {
-      if (t >= cues[i].start && t <= cues[i].end) {
-        return { cue: cues[i], index: i };
+    if (cues.length === 0) return null;
+    const t = xToTime(x);
+    const startIdx = findFirstVisibleCueIndex(cues, t);
+    for (let i = startIdx; i < cues.length; i++) {
+      const c = cues[i];
+      if (c.start > t) break;
+      if (t >= c.start && t <= c.end) {
+        return { cue: c, index: i };
       }
     }
     return null;
@@ -116,12 +147,13 @@
 
     // Clicking inside top ruler always scrubs
     if (y > RULER_H) {
-      const edgeHit = hitTestEdge(e.clientX);
+      const edgeHit = hitTestEdgeAtX(x);
       if (edgeHit) {
         const prev = studio.cues[edgeHit.index - 1];
         const next = studio.cues[edgeHit.index + 1];
         dragMode = {
           kind: 'edge',
+          rectLeft: rect.left,
           uid: edgeHit.cue.uid,
           edge: edgeHit.edge,
           origStart: edgeHit.cue.start,
@@ -140,29 +172,28 @@
       }
     }
 
-    dragMode = { kind: 'scrub' };
-    studio.seekTo(xToTime(x));
+    dragMode = { kind: 'scrub', rectLeft: rect.left };
+    studio.scrubTo(xToTime(x));
     canvasEl.setPointerCapture(e.pointerId);
   }
 
   function onPointerMove(e: PointerEvent) {
     if (!canvasEl) return;
-    const rect = canvasEl.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
 
     if (!dragMode) {
-      if (y > RULER_H && hitTestEdge(e.clientX)) {
-        hoverCursor = 'ew-resize';
-      } else {
-        hoverCursor = 'pointer';
+      // offsetX/offsetY avoid forcing layout reflow via getBoundingClientRect() on hover
+      const nextCursor =
+        e.offsetY > RULER_H && hitTestEdgeAtX(e.offsetX) ? 'ew-resize' : 'pointer';
+      if (nextCursor !== hoverCursor) {
+        hoverCursor = nextCursor;
       }
       return;
     }
 
+    const x = e.clientX - dragMode.rectLeft;
     const t = roundMs(xToTime(x));
     if (dragMode.kind === 'scrub') {
-      studio.seekTo(t);
+      studio.scrubTo(t);
     } else if (dragMode.kind === 'edge') {
       if (dragMode.edge === 'start') {
         const clampedStart = Math.max(dragMode.minBound, Math.min(dragMode.origEnd - 0.15, t));
@@ -176,7 +207,9 @@
 
   function onPointerUp(e: PointerEvent) {
     if (!dragMode || !canvasEl) return;
-    if (dragMode.kind === 'edge') {
+    if (dragMode.kind === 'scrub') {
+      studio.finishScrub();
+    } else if (dragMode.kind === 'edge') {
       const idx = studio.findCueIndexByUid(dragMode.uid);
       if (idx !== -1) {
         const cur = studio.cues[idx];
@@ -199,8 +232,7 @@
 
   function onDoubleClick(e: MouseEvent) {
     if (!canvasEl) return;
-    const rect = canvasEl.getBoundingClientRect();
-    const x = e.clientX - rect.left;
+    const x = e.offsetX;
     const t = roundMs(xToTime(x));
     const existing = findCueAtX(x);
     if (existing) {
@@ -211,7 +243,13 @@
     // Insert a new cue in the clicked gap, bounded by neighbors
     let prevEnd = 0;
     let nextStart = effectiveDuration;
-    for (const c of studio.cues) {
+    const cues = studio.cues;
+    const probeIdx = findFirstVisibleCueIndex(cues, t);
+    if (probeIdx > 0 && cues[probeIdx - 1].end <= t) {
+      prevEnd = Math.max(prevEnd, cues[probeIdx - 1].end + 0.02);
+    }
+    for (let i = probeIdx; i < cues.length; i++) {
+      const c = cues[i];
       if (c.end <= t) prevEnd = Math.max(prevEnd, c.end + 0.02);
       if (c.start >= t) {
         nextStart = Math.min(nextStart, c.start - 0.02);
@@ -228,8 +266,7 @@
   function onContextMenu(e: MouseEvent) {
     e.preventDefault();
     if (!canvasEl) return;
-    const rect = canvasEl.getBoundingClientRect();
-    const x = e.clientX - rect.left;
+    const x = e.offsetX;
     const hit = findCueAtX(x);
     if (!hit) {
       ctxMenu = null;
@@ -248,87 +285,101 @@
     if (!canvasEl) return;
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) {
-      const rect = canvasEl.getBoundingClientRect();
-      const cursorX = e.clientX - rect.left;
+      const cursorX = e.offsetX;
       const anchorTime = xToTime(cursorX);
       const factor = e.deltaY < 0 ? 1.18 : 0.84;
       const nextZoom = Math.round(Math.max(10, Math.min(260, studio.waveformZoom * factor)));
       studio.waveformZoom = nextZoom;
       scrollLeft = clampScroll(anchorTime * nextZoom - cursorX);
+      scheduleRender(true);
     } else {
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      scrollLeft = clampScroll(scrollLeft + delta);
+      const nextScroll = clampScroll(scrollLeft + delta);
+      if (nextScroll !== scrollLeft) {
+        scrollLeft = nextScroll;
+        scheduleRender(true);
+      }
     }
   }
 
-  function drawFrame() {
-    const canvas = canvasEl;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    const w = viewportWidth;
-    const h = canvasHeight;
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+  function ensureOffscreenCanvases(targetW: number, targetH: number): void {
+    if (!staticCanvas) staticCanvas = document.createElement('canvas');
+    if (!playedCanvas) playedCanvas = document.createElement('canvas');
+    if (staticCanvas.width !== targetW || staticCanvas.height !== targetH) {
+      staticCanvas.width = targetW;
+      staticCanvas.height = targetH;
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (playedCanvas.width !== targetW || playedCanvas.height !== targetH) {
+      playedCanvas.width = targetW;
+      playedCanvas.height = targetH;
+    }
+  }
+
+  function rebuildStaticLayer(w: number, h: number, dpr: number): void {
+    const targetW = Math.floor(w * dpr);
+    const targetH = Math.floor(h * dpr);
+    ensureOffscreenCanvases(targetW, targetH);
+    const sCtx = staticCanvas!.getContext('2d');
+    const pCtx = playedCanvas!.getContext('2d');
+    if (!sCtx || !pCtx) return;
+
+    sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    pCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const isDark = studio.isDark;
     const zoom = studio.waveformZoom;
-    const curTime = studio.mediaElement ? studio.mediaElement.currentTime : studio.currentTime;
-
-    // Auto-follow playhead while playing
-    if (studio.isPlaying && studio.waveformAutoScroll && !dragMode) {
-      const playX = curTime * zoom - scrollLeft;
-      if (playX > w * 0.8 || playX < 0) {
-        scrollLeft = clampScroll(curTime * zoom - w * 0.25);
-      }
-    }
 
     // 1. Background
-    ctx.fillStyle = isDark ? '#0c0f16' : '#f1f5f9';
-    ctx.fillRect(0, 0, w, h);
+    sCtx.fillStyle = isDark ? '#0c0f16' : '#f1f5f9';
+    sCtx.fillRect(0, 0, w, h);
 
     // Ruler strip
-    ctx.fillStyle = isDark ? '#121622' : '#e2e8f0';
-    ctx.fillRect(0, 0, w, RULER_H);
-    ctx.strokeStyle = isDark ? '#252c3d' : '#cbd5e1';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, RULER_H + 0.5);
-    ctx.lineTo(w, RULER_H + 0.5);
-    ctx.stroke();
+    sCtx.fillStyle = isDark ? '#121622' : '#e2e8f0';
+    sCtx.fillRect(0, 0, w, RULER_H);
+    sCtx.strokeStyle = isDark ? '#252c3d' : '#cbd5e1';
+    sCtx.lineWidth = 1;
+    sCtx.beginPath();
+    sCtx.moveTo(0, RULER_H + 0.5);
+    sCtx.lineTo(w, RULER_H + 0.5);
+    sCtx.stroke();
 
-    // 2. Time Ruler Ticks
+    // 2. Time Ruler Ticks (batched grid lines)
     const tickStep =
       zoom >= 140 ? 1 : zoom >= 70 ? 2 : zoom >= 35 ? 5 : zoom >= 18 ? 10 : 30;
     const startSec = Math.floor(scrollLeft / zoom / tickStep) * tickStep;
     const endSec = Math.ceil((scrollLeft + w) / zoom);
 
-    ctx.font = '600 10px "JetBrains Mono", monospace';
-    ctx.fillStyle = isDark ? '#64748b' : '#475569';
-    ctx.textBaseline = 'middle';
-
+    sCtx.strokeStyle = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)';
+    sCtx.beginPath();
     for (let s = Math.max(0, startSec); s <= endSec; s += tickStep) {
       const x = Math.round(s * zoom - scrollLeft) + 0.5;
-      ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)';
-      ctx.beginPath();
-      ctx.moveTo(x, RULER_H - 6);
-      ctx.lineTo(x, h);
-      ctx.stroke();
-      ctx.fillText(formatPlayerTime(s), x + 4, RULER_H / 2 + 0.5);
+      sCtx.moveTo(x, RULER_H - 6);
+      sCtx.lineTo(x, h);
+    }
+    sCtx.stroke();
+
+    sCtx.font = '600 10px "JetBrains Mono", monospace';
+    sCtx.fillStyle = isDark ? '#64748b' : '#475569';
+    sCtx.textBaseline = 'middle';
+    for (let s = Math.max(0, startSec); s <= endSec; s += tickStep) {
+      const x = Math.round(s * zoom - scrollLeft) + 0.5;
+      sCtx.fillText(formatPlayerTime(s), x + 4, RULER_H / 2 + 0.5);
     }
 
-    // 3. Subtitle Cue Regions
+    // 3. Subtitle Cue Regions (O(log N) start + visible window break)
     const cues = studio.cues;
     const waveTop = RULER_H + 2;
     const waveH = h - waveTop - 2;
+    const viewStartSec = Math.max(0, scrollLeft / zoom);
+    const viewEndSec = (scrollLeft + w) / zoom;
+    const firstCueIdx = findFirstVisibleCueIndex(cues, viewStartSec);
 
-    for (let i = 0; i < cues.length; i++) {
+    sCtx.font = '700 10px "Noto Sans Arabic", sans-serif';
+    sCtx.textBaseline = 'top';
+
+    for (let i = firstCueIdx; i < cues.length; i++) {
       const c = cues[i];
+      if (c.start > viewEndSec) break;
       const x1 = c.start * zoom - scrollLeft;
       const x2 = c.end * zoom - scrollLeft;
       if (x2 < 0 || x1 > w) continue;
@@ -341,7 +392,7 @@
       const drawX = Math.max(0, x1);
       const drawW = Math.max(2, Math.min(w, x2) - drawX);
 
-      ctx.fillStyle = hasOverlap
+      sCtx.fillStyle = hasOverlap
         ? 'rgba(239, 68, 68, 0.22)'
         : isSelected
           ? 'rgba(59, 130, 246, 0.25)'
@@ -350,50 +401,51 @@
             : isDark
               ? 'rgba(59, 130, 246, 0.11)'
               : 'rgba(37, 99, 235, 0.12)';
-      ctx.fillRect(drawX, waveTop, drawW, waveH);
+      sCtx.fillRect(drawX, waveTop, drawW, waveH);
 
       // Edge handles
-      ctx.fillStyle = hasOverlap
+      sCtx.fillStyle = hasOverlap
         ? '#ef4444'
         : isSelected
           ? '#60a5fa'
           : isDark
             ? 'rgba(96, 165, 250, 0.55)'
             : 'rgba(37, 99, 235, 0.55)';
-      if (x1 >= 0 && x1 <= w) ctx.fillRect(x1, waveTop, 2, waveH);
-      if (x2 >= 0 && x2 <= w) ctx.fillRect(x2 - 2, waveTop, 2, waveH);
+      if (x1 >= 0 && x1 <= w) sCtx.fillRect(x1, waveTop, 2, waveH);
+      if (x2 >= 0 && x2 <= w) sCtx.fillRect(x2 - 2, waveTop, 2, waveH);
 
       // Cue label when wide enough
       if (drawW > 36) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(drawX + 4, waveTop + 2, drawW - 8, 18);
-        ctx.clip();
-        ctx.font = '700 10px "Cairo", sans-serif';
-        ctx.fillStyle = isDark ? '#e2e8f0' : '#0f172a';
-        ctx.textBaseline = 'top';
+        sCtx.save();
+        sCtx.beginPath();
+        sCtx.rect(drawX + 4, waveTop + 2, drawW - 8, 18);
+        sCtx.clip();
+        sCtx.fillStyle = isDark ? '#e2e8f0' : '#0f172a';
         const snippet = `#${c.id} ${c.text.slice(0, 32)}`;
-        ctx.fillText(snippet, drawX + 5, waveTop + 3);
-        ctx.restore();
+        sCtx.fillText(snippet, drawX + 5, waveTop + 3);
+        sCtx.restore();
       }
     }
 
-    // 4. Waveform Min/Max Amplitude Bars
+    // 4. Waveform Min/Max Amplitude Bars (single batched Path2D for unplayed & played layers)
     const peaks = studio.waveformPeaks;
     const midY = waveTop + waveH * 0.56;
     const maxAmp = waveH * 0.36;
 
     // Center baseline
-    ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.18)' : 'rgba(15,23,42,0.14)';
-    ctx.beginPath();
-    ctx.moveTo(0, midY);
-    ctx.lineTo(w, midY);
-    ctx.stroke();
+    sCtx.strokeStyle = isDark ? 'rgba(148,163,184,0.18)' : 'rgba(15,23,42,0.14)';
+    sCtx.beginPath();
+    sCtx.moveTo(0, midY);
+    sCtx.lineTo(w, midY);
+    sCtx.stroke();
+
+    pCtx.clearRect(0, 0, w, h);
+    hasDrawnPeaks = Boolean(peaks && peaks.bucketCount > 0);
 
     if (peaks && peaks.bucketCount > 0) {
       const pps = peaks.peaksPerSec;
-      const playX = curTime * zoom - scrollLeft;
       const barStep = 2;
+      const wavePath = new Path2D();
 
       for (let px = 0; px < w; px += barStep) {
         const t0 = (px + scrollLeft) / zoom;
@@ -414,19 +466,70 @@
         const yTop = midY - (mx / 127) * maxAmp;
         const yBot = midY - (mn / 127) * maxAmp;
         const barH = Math.max(1.5, yBot - yTop);
+        wavePath.rect(px, yTop, 1.5, barH);
+      }
 
-        ctx.fillStyle =
-          px <= playX
-            ? '#3b82f6'
-            : isDark
-              ? 'rgba(148, 163, 184, 0.45)'
-              : 'rgba(71, 85, 105, 0.45)';
-        ctx.fillRect(px, yTop, 1.5, barH);
+      sCtx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.45)';
+      sCtx.fill(wavePath);
+
+      pCtx.fillStyle = '#3b82f6';
+      pCtx.fill(wavePath);
+    }
+  }
+
+  function drawFrame(): void {
+    const canvas = canvasEl;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const w = viewportWidth;
+    const h = canvasHeight;
+    const targetW = Math.floor(w * dpr);
+    const targetH = Math.floor(h * dpr);
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      staticDirty = true;
+    }
+
+    const zoom = studio.waveformZoom;
+    const curTime = studio.currentTime;
+
+    // Auto-follow playhead while playing
+    if (studio.isPlaying && studio.waveformAutoScroll && !dragMode) {
+      const playX = curTime * zoom - scrollLeft;
+      if (playX > w * 0.8 || playX < 0) {
+        const nextScroll = clampScroll(curTime * zoom - w * 0.25);
+        if (nextScroll !== scrollLeft) {
+          scrollLeft = nextScroll;
+          staticDirty = true;
+        }
       }
     }
 
-    // 5. Playhead Needle
+    if (staticDirty || !staticCanvas || !playedCanvas) {
+      rebuildStaticLayer(w, h, dpr);
+      staticDirty = false;
+    }
+
+    // 1. Blit cached static layer (device-pixel 1:1)
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(staticCanvas!, 0, 0);
+
+    // 2. Overlay blue played waveform slice up to playhead
     const playheadX = curTime * zoom - scrollLeft;
+    if (hasDrawnPeaks && playheadX > 0) {
+      const clipW = Math.min(targetW, Math.round(playheadX * dpr));
+      if (clipW > 0) {
+        ctx.drawImage(playedCanvas!, 0, 0, clipW, targetH, 0, 0, clipW, targetH);
+      }
+    }
+
+    // 3. Playhead Needle
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (playheadX >= -2 && playheadX <= w + 2) {
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 1.5;
@@ -445,24 +548,49 @@
     }
   }
 
+  // Re-render static layer only when visual inputs actually change (zero idle rAF loop)
+  $effect(() => {
+    void canvasEl;
+    void studio.isDark;
+    void studio.waveformZoom;
+    void studio.waveformPeaks;
+    void studio.cues;
+    void studio.cuesContentRev;
+    void studio.activeCueTextRev;
+    void studio.selectedUid;
+    void studio.activeUid;
+    void studio.duration;
+    scrollLeft = clampScroll(scrollLeft);
+    scheduleRender(true);
+  });
+
   onMount(() => {
-    let raf = 0;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        viewportWidth = Math.max(200, Math.floor(entry.contentRect.width));
-        canvasHeight = Math.max(88, Math.floor(entry.contentRect.height));
+        const nextW = Math.max(200, Math.floor(entry.contentRect.width));
+        const nextH = Math.max(88, Math.floor(entry.contentRect.height));
+        if (nextW !== viewportWidth || nextH !== canvasHeight) {
+          viewportWidth = nextW;
+          canvasHeight = nextH;
+          scrollLeft = clampScroll(scrollLeft);
+          scheduleRender(true);
+        }
       }
     });
     if (containerEl) ro.observe(containerEl);
 
-    const loop = () => {
-      drawFrame();
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
+    const unsubFrame = studio.onPlaybackFrame((_time, invalidateStatic) => {
+      scheduleRender(Boolean(invalidateStatic));
+    });
+
+    scheduleRender(true);
 
     return () => {
-      cancelAnimationFrame(raf);
+      unsubFrame();
+      if (pendingRaf !== 0) {
+        cancelAnimationFrame(pendingRaf);
+        pendingRaf = 0;
+      }
       ro.disconnect();
     };
   });
@@ -530,7 +658,7 @@
       </button>
 
       <span class="font-mono text-xs font-bold text-slate-700 dark:text-slate-200 ms-1.5">
-        {formatPlayerTime(studio.currentTime)}
+        {formatPlayerTime(studio.displayTime)}
         <span class="text-slate-400 font-normal">/ {formatPlayerTime(effectiveDuration)}</span>
       </span>
     </div>

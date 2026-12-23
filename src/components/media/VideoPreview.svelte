@@ -49,10 +49,10 @@
 -->
 <div
   class={isPip
-    ? 'fixed z-40 w-[340px] rounded-2xl overflow-hidden shadow-2xl border border-slate-700/80 bg-black flex flex-col'
+    ? 'fixed z-40 w-[340px] rounded-2xl overflow-hidden shadow-2xl border border-slate-700/80 bg-black flex flex-col [contain:layout_paint]'
     : isDocked
-      ? 'shrink-0 border-s border-studio-light-border dark:border-studio-border bg-black/95 flex flex-col'
-      : 'hidden'}
+      ? 'shrink-0 border-s border-studio-light-border dark:border-studio-border bg-black/95 flex flex-col [contain:layout_paint]'
+      : 'pointer-events-none fixed -left-[9999px] top-0 w-px h-px opacity-0 overflow-hidden'}
   style={isPip
     ? `right: ${pipRight}px; bottom: ${pipBottom}px;`
     : isDocked
@@ -111,8 +111,12 @@
       preload="auto"
       playsinline
       onclick={() => studio.togglePlay()}
-      onloadedmetadata={() => studio.onMediaLoaded()}
-      oncanplay={() => studio.onMediaLoaded()}
+      onloadedmetadata={() => studio.onMediaMetadataLoaded()}
+      oncanplay={() => studio.onMediaCanPlay()}
+      onseeking={() => studio.onMediaSeeking()}
+      onseeked={() => studio.onMediaSeeked()}
+      onwaiting={() => studio.onMediaWaiting()}
+      onstalled={() => studio.onMediaStalled()}
       onplay={() => studio.onMediaPlay()}
       onpause={() => studio.onMediaPause()}
       onended={() => studio.onMediaEnded()}

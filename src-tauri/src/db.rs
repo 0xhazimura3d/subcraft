@@ -4,8 +4,21 @@
 use crate::srt::SubtitleCue;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectExportRecord {
+    pub id: String,
+    pub project_id: String,
+    pub file_path: String,
+    pub format: String,
+    pub cue_count: usize,
+    pub exported_at: i64,
+    pub exists_on_disk: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +33,7 @@ pub struct ProjectMeta {
     pub model_id: String,
     pub active_version_id: Option<String>,
     pub last_export_path: Option<String>,
+    pub exports: Vec<ProjectExportRecord>,
     pub cue_count: usize,
     pub created_at: i64,
     pub updated_at: i64,
@@ -141,6 +155,18 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_versions_project ON versions(project_id, version_number DESC);
 
+            CREATE TABLE IF NOT EXISTS project_exports (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                format TEXT NOT NULL,
+                cue_count INTEGER NOT NULL DEFAULT 0,
+                exported_at INTEGER NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_project_exports_project ON project_exports(project_id, exported_at DESC);
+
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
@@ -165,6 +191,22 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_batch_position ON batch_items(position ASC);
             ",
         )?;
+
+        // Backfill legacy projects.last_export_path into project_exports once
+        conn.execute(
+            "INSERT INTO project_exports (id, project_id, file_path, format, cue_count, exported_at)
+             SELECT 'exp_legacy_' || p.id, p.id, p.last_export_path, 'srt',
+                    COALESCE((SELECT v.cue_count FROM versions v WHERE v.id = p.active_version_id), 0),
+                    p.updated_at
+             FROM projects p
+             WHERE p.last_export_path IS NOT NULL
+               AND p.last_export_path != ''
+               AND NOT EXISTS (
+                   SELECT 1 FROM project_exports pe WHERE pe.project_id = p.id
+               )",
+            [],
+        )?;
+
         Ok(())
     }
 
@@ -231,6 +273,7 @@ impl Database {
                     model_id: r.get(7)?,
                     active_version_id: r.get(8)?,
                     last_export_path: r.get(9)?,
+                    exports: Vec::new(),
                     cue_count: r.get::<_, i64>(10)?.max(0) as usize,
                     created_at: r.get(11)?,
                     updated_at: r.get(12)?,
@@ -242,6 +285,44 @@ impl Database {
         for row in rows {
             out.push(row.map_err(|e| e.to_string())?);
         }
+        drop(stmt);
+
+        if !out.is_empty() {
+            let mut exp_stmt = conn
+                .prepare(
+                    "SELECT id, project_id, file_path, format, cue_count, exported_at
+                     FROM project_exports
+                     ORDER BY exported_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let exp_rows = exp_stmt
+                .query_map([], |r| {
+                    let file_path: String = r.get(2)?;
+                    let exists_on_disk = Path::new(&file_path).is_file();
+                    Ok(ProjectExportRecord {
+                        id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        file_path,
+                        format: r.get(3)?,
+                        cue_count: r.get::<_, i64>(4)?.max(0) as usize,
+                        exported_at: r.get(5)?,
+                        exists_on_disk,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+
+            let mut by_project: HashMap<String, Vec<ProjectExportRecord>> = HashMap::new();
+            for row in exp_rows {
+                let rec = row.map_err(|e| e.to_string())?;
+                by_project.entry(rec.project_id.clone()).or_default().push(rec);
+            }
+            for prj in &mut out {
+                if let Some(list) = by_project.remove(&prj.id) {
+                    prj.exports = list;
+                }
+            }
+        }
+
         Ok(out)
     }
 
@@ -289,6 +370,7 @@ impl Database {
             model_id: model_id.to_string(),
             active_version_id: None,
             last_export_path: None,
+            exports: Vec::new(),
             cue_count: 0,
             created_at: now,
             updated_at: now,
@@ -334,6 +416,79 @@ impl Database {
             params![project_id, export_path, now],
         )
         .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn record_project_export(
+        &self,
+        project_id: &str,
+        file_path: &str,
+        format: &str,
+        cue_count: usize,
+    ) -> Result<ProjectExportRecord, String> {
+        let now = Self::now_ms();
+        let fmt_lower = format.to_lowercase();
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        let existing_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM project_exports WHERE project_id = ?1 AND file_path = ?2 LIMIT 1",
+                params![project_id, file_path],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let rec_id = if let Some(id) = existing_id {
+            tx.execute(
+                "UPDATE project_exports SET format = ?2, cue_count = ?3, exported_at = ?4 WHERE id = ?1",
+                params![id, fmt_lower, cue_count as i64, now],
+            )
+            .map_err(|e| e.to_string())?;
+            id
+        } else {
+            let new_id = format!("exp_{}", uuid::Uuid::new_v4().simple());
+            tx.execute(
+                "INSERT INTO project_exports (id, project_id, file_path, format, cue_count, exported_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![new_id, project_id, file_path, fmt_lower, cue_count as i64, now],
+            )
+            .map_err(|e| e.to_string())?;
+            new_id
+        };
+
+        if fmt_lower == "srt" {
+            tx.execute(
+                "UPDATE projects SET last_export_path = ?2, updated_at = ?3 WHERE id = ?1",
+                params![project_id, file_path, now],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "UPDATE projects SET updated_at = ?2 WHERE id = ?1",
+                params![project_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+
+        Ok(ProjectExportRecord {
+            id: rec_id,
+            project_id: project_id.to_string(),
+            file_path: file_path.to_string(),
+            format: fmt_lower,
+            cue_count,
+            exported_at: now,
+            exists_on_disk: Path::new(file_path).is_file(),
+        })
+    }
+
+    pub fn delete_project_export(&self, export_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM project_exports WHERE id = ?1", params![export_id])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -541,6 +696,7 @@ impl Database {
                         model_id: r.get(7)?,
                         active_version_id: r.get(8)?,
                         last_export_path: r.get(9)?,
+                        exports: Vec::new(),
                         cue_count: 0,
                         created_at: r.get(10)?,
                         updated_at: r.get(11)?,
@@ -553,6 +709,34 @@ impl Database {
         let Some(mut project) = project else {
             return Ok(None);
         };
+
+        let mut exp_stmt = conn
+            .prepare(
+                "SELECT id, project_id, file_path, format, cue_count, exported_at
+                 FROM project_exports
+                 WHERE project_id = ?1
+                 ORDER BY exported_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let exports: Vec<ProjectExportRecord> = exp_stmt
+            .query_map(params![project_id], |r| {
+                let file_path: String = r.get(2)?;
+                let exists_on_disk = Path::new(&file_path).is_file();
+                Ok(ProjectExportRecord {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    file_path,
+                    format: r.get(3)?,
+                    cue_count: r.get::<_, i64>(4)?.max(0) as usize,
+                    exported_at: r.get(5)?,
+                    exists_on_disk,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        drop(exp_stmt);
+        project.exports = exports;
 
         let mut stmt = conn
             .prepare(
@@ -791,6 +975,26 @@ mod tests {
         let bundle = db.load_project_bundle(&prj.id).unwrap().unwrap();
         assert_eq!(bundle.versions.len(), 1);
         assert_eq!(bundle.active_version.unwrap().cues.len(), 2);
+
+        // Export history tracking: dedupes same path, preserves multiple formats/paths
+        let e1 = db
+            .record_project_export(&prj.id, "/tmp/out.srt", "srt", 2)
+            .unwrap();
+        let e1_again = db
+            .record_project_export(&prj.id, "/tmp/out.srt", "srt", 3)
+            .unwrap();
+        assert_eq!(e1.id, e1_again.id);
+        let _e2 = db
+            .record_project_export(&prj.id, "/tmp/out.vtt", "vtt", 3)
+            .unwrap();
+
+        let listed = db.list_projects(10).unwrap();
+        assert_eq!(listed[0].exports.len(), 2);
+        assert_eq!(listed[0].last_export_path.as_deref(), Some("/tmp/out.srt"));
+
+        db.delete_project_export(&e1.id).unwrap();
+        let listed_after = db.list_projects(10).unwrap();
+        assert_eq!(listed_after[0].exports.len(), 1);
 
         db.delete_project(&prj.id).unwrap();
         assert!(db.list_projects(10).unwrap().is_empty());

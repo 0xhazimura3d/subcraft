@@ -24,7 +24,7 @@ whisper-rs = { version = "0.16", default-features = false }
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "isomp4", "pcm", "vorbis"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 
-tokio = { version = "1", features = ["rt-multi-thread", "fs", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "sync", "time", "macros", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

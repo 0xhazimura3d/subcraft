@@ -27,6 +27,11 @@
     const en = studio.isEnglish;
     const base: CmdItem[] = [
       {
+        id: 'recent-projects',
+        label: en ? 'Show Recent Projects Page' : 'عرض صفحة المشاريع الأخيرة',
+        run: () => void studio.showProjectsPage(),
+      },
+      {
         id: 'open-media',
         label: en ? 'Open Video / Audio File...' : 'فتح ملف فيديو أو صوت...',
         shortcut: 'Ctrl+O',

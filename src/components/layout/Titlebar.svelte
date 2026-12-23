@@ -9,7 +9,9 @@
     Copy,
     Cpu,
     Download,
+    FileCheck2,
     Film,
+    FolderOpen,
     ListVideo,
     Loader2,
     Maximize2,
@@ -27,10 +29,16 @@
   } from 'lucide-svelte';
   import { clickOutside } from '../../lib/actions';
   import { studio } from '../../lib/studio.svelte';
+  import { revealInFileManager } from '../../lib/tauri';
 
   let historyOpen = $state(false);
   let exportOpen = $state(false);
   let modelMenuOpen = $state(false);
+
+  function basenameOf(path: string): string {
+    const parts = path.split(/[\\/]/);
+    return parts[parts.length - 1] || path;
+  }
 
   function formatRelTime(ms: number): string {
     const d = new Date(ms);
@@ -66,9 +74,9 @@
 
     <button
       type="button"
-      onclick={() => void studio.closeToWelcome()}
+      onclick={() => void studio.showProjectsPage()}
       class="no-drag flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-studio-elevated transition group"
-      title={studio.isEnglish ? 'Back to Welcome Dashboard' : 'العودة للشاشة الرئيسية'}
+      title={studio.isEnglish ? 'Recent Projects' : 'المشاريع الأخيرة'}
     >
       <div class="w-6 h-6 rounded-md bg-gradient-to-br from-teal-400 to-emerald-600 flex items-center justify-center text-slate-950 shadow-xs">
         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
@@ -80,9 +88,29 @@
       </span>
     </button>
 
+    <button
+      type="button"
+      onclick={() =>
+        studio.currentView === 'projects' && studio.isWorkspaceOpen
+          ? studio.returnToWorkspace()
+          : void studio.showProjectsPage()}
+      class="no-drag px-2 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition {studio.currentView === 'projects'
+        ? 'bg-brand-500/12 border-brand-500/30 text-brand-600 dark:text-brand-400'
+        : 'border-slate-200 dark:border-studio-border text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-studio-elevated'}"
+      title={studio.isEnglish ? 'Browse Recent Projects' : 'تصفح المشاريع الأخيرة'}
+    >
+      <FolderOpen class="w-3.5 h-3.5" />
+      <span class="hidden sm:inline">{studio.isEnglish ? 'Projects' : 'المشاريع'}</span>
+    </button>
+
     {#if studio.activeProject}
       <span class="text-slate-300 dark:text-slate-700 text-xs">/</span>
-      <div class="flex items-center gap-1.5 min-w-0 max-w-[210px] px-2 py-0.5 rounded-md bg-slate-100/90 dark:bg-studio-panel border border-slate-200/80 dark:border-studio-border">
+      <button
+        type="button"
+        onclick={() => studio.returnToWorkspace()}
+        class="no-drag flex items-center gap-1.5 min-w-0 max-w-[210px] px-2 py-0.5 rounded-md bg-slate-100/90 dark:bg-studio-panel border border-slate-200/80 dark:border-studio-border hover:border-brand-500/50 transition"
+        title={studio.isEnglish ? 'Open active project workspace' : 'العودة لمساحة عمل المشروع المفتوح'}
+      >
         <span class="text-xs font-bold text-slate-700 dark:text-slate-200 truncate" dir="auto">
           {studio.activeProject.title}
         </span>
@@ -92,13 +120,13 @@
             title={studio.isEnglish ? 'Unsaved export changes (Ctrl+S)' : 'تعديلات غير مصدّرة بعد (Ctrl+S)'}
           ></span>
         {/if}
-      </div>
+      </button>
     {/if}
   </div>
 
   <!-- Center: View Mode Switcher & Video Preview Toggle -->
   <div class="flex items-center gap-1.5">
-    {#if studio.isWorkspaceOpen}
+    {#if studio.isWorkspaceOpen && studio.currentView === 'workspace'}
       <div class="no-drag inline-flex rounded-lg border border-slate-200 dark:border-studio-border bg-slate-100 dark:bg-studio-bg p-0.5 text-xs">
         <button
           type="button"
@@ -463,6 +491,49 @@
                 />
               </label>
             </div>
+            {#if studio.activeProject && studio.activeProject.exports.length > 0}
+              <div class="mt-1 pt-1.5 px-3 pb-1 border-t border-slate-100 dark:border-studio-border space-y-1">
+                <div class="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1">
+                  <FileCheck2 class="w-3 h-3 text-emerald-500" />
+                  <span>{studio.isEnglish ? 'Saved Exports' : 'الملفات المصدّرة'}</span>
+                </div>
+                <div class="max-h-36 overflow-y-auto space-y-1">
+                  {#each studio.activeProject.exports.slice(0, 5) as exp (exp.id)}
+                    <div class="flex items-center justify-between gap-1.5 rounded-md bg-slate-50 dark:bg-studio-bg px-2 py-1 text-[11px]">
+                      <div class="min-w-0 flex-1 flex items-center gap-1.5" dir="ltr" title={exp.filePath}>
+                        <span class="font-mono text-[9px] font-bold uppercase px-1 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                          {exp.format}
+                        </span>
+                        <span class="font-mono truncate text-slate-700 dark:text-slate-200">
+                          {basenameOf(exp.filePath)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onclick={() => {
+                          void revealInFileManager(exp.filePath);
+                          exportOpen = false;
+                        }}
+                        class="p-0.5 rounded text-slate-400 hover:text-brand-500 shrink-0"
+                        title={studio.isEnglish ? 'Reveal in folder' : 'فتح المجلد'}
+                        aria-label="Reveal export"
+                      >
+                        <FolderOpen class="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => void studio.copyPathToClipboard(exp.filePath)}
+                        class="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
+                        title={studio.isEnglish ? 'Copy path' : 'نسخ المسار'}
+                        aria-label="Copy path"
+                      >
+                        <Copy class="w-3 h-3" />
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/if}
           </div>
         {/if}
       </div>

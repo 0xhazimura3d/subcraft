@@ -16,6 +16,17 @@ export interface SvelteVirtualizerConfig {
   gap?: number;
 }
 
+function virtualItemsEqual(a: readonly VirtualItem[], b: readonly VirtualItem[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].key !== b[i].key || a[i].index !== b[i].index || a[i].start !== b[i].start) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Minimal Svelte 5 runes wrapper around @tanstack/virtual-core.
  * Zero Svelte 4 store/compatibility overhead; updates only when virtual range or total size changes.
@@ -24,6 +35,17 @@ export function createVirtualList(config: SvelteVirtualizerConfig) {
   let virtualItems = $state.raw<VirtualItem[]>([]);
   let totalSize = $state(0);
   let cleanup: (() => void) | undefined;
+
+  function applyUpdate(inst: Virtualizer<HTMLElement, HTMLElement>) {
+    const nextItems = inst.getVirtualItems();
+    if (!virtualItemsEqual(virtualItems, nextItems)) {
+      virtualItems = nextItems;
+    }
+    const nextTotal = inst.getTotalSize();
+    if (nextTotal !== totalSize) {
+      totalSize = nextTotal;
+    }
+  }
 
   const baseOptions = (): VirtualizerOptions<HTMLElement, HTMLElement> => ({
     count: config.getCount(),
@@ -36,8 +58,7 @@ export function createVirtualList(config: SvelteVirtualizerConfig) {
     observeElementRect,
     observeElementOffset,
     onChange: (inst) => {
-      virtualItems = inst.getVirtualItems();
-      totalSize = inst.getTotalSize();
+      applyUpdate(inst);
     },
   });
 
@@ -46,8 +67,7 @@ export function createVirtualList(config: SvelteVirtualizerConfig) {
   function syncOptions() {
     instance.setOptions(baseOptions());
     instance._willUpdate();
-    virtualItems = instance.getVirtualItems();
-    totalSize = instance.getTotalSize();
+    applyUpdate(instance);
   }
 
   function mount() {
@@ -55,8 +75,7 @@ export function createVirtualList(config: SvelteVirtualizerConfig) {
     syncOptions();
     cleanup = instance._didMount();
     instance._willUpdate();
-    virtualItems = instance.getVirtualItems();
-    totalSize = instance.getTotalSize();
+    applyUpdate(instance);
     return () => {
       cleanup?.();
       cleanup = undefined;

@@ -505,6 +505,9 @@
                     {#if prj.mediaDuration > 0}
                       <span>· {formatPlayerTime(prj.mediaDuration)}</span>
                     {/if}
+                    {#if prj.exports.length > 0}
+                      <span class="text-emerald-500 font-bold">· {prj.exports.length} exp</span>
+                    {/if}
                   </div>
                 </div>
                 <button

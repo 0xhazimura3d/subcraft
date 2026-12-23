@@ -15,8 +15,8 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
-    "@fontsource/cairo": "^5.2.5",
     "@fontsource/jetbrains-mono": "^5.2.5",
+    "@fontsource/noto-sans-arabic": "^5.3.1",
     "@tanstack/virtual-core": "^3.13.12",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.2",

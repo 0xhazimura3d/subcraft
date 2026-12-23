@@ -201,6 +201,35 @@ export function findActiveCueIndex(cues: readonly Cue[], timeSec: number): numbe
   return -1;
 }
 
+/**
+ * O(log n) lower bound for the first cue that could intersect `[windowStart, +inf)`.
+ * Steps back a few cues to remain safe if adjacent cues slightly overlap.
+ */
+export function findFirstVisibleCueIndex(cues: readonly Cue[], windowStart: number): number {
+  const n = cues.length;
+  if (n === 0) return 0;
+
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cues[mid].start < windowStart) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  // Step back slightly to include cues that started before windowStart and extend into it
+  let idx = Math.max(0, lo - 1);
+  let steps = 0;
+  while (idx > 0 && steps < 8 && cues[idx - 1].end >= windowStart) {
+    idx -= 1;
+    steps += 1;
+  }
+  return idx;
+}
+
 export function roundMs(sec: number): number {
   return Math.round(sec * 1000) / 1000;
 }

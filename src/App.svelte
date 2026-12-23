@@ -26,13 +26,25 @@
     const startX = e.clientX;
     const startW = studio.leftRailWidth;
     const sign = studio.isEnglish ? 1 : -1;
+    let raf = 0;
+    let latestX = startX;
 
     const onMove = (ev: PointerEvent) => {
-      const next = startW + (ev.clientX - startX) * sign;
-      studio.leftRailWidth = Math.max(250, Math.min(440, Math.round(next)));
+      latestX = ev.clientX;
+      if (raf === 0) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          const next = startW + (latestX - startX) * sign;
+          studio.leftRailWidth = Math.max(250, Math.min(440, Math.round(next)));
+        });
+      }
     };
     const onUp = () => {
       resizingRail = false;
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -44,13 +56,25 @@
     resizingWave = true;
     const startY = e.clientY;
     const startH = studio.waveformHeight;
+    let raf = 0;
+    let latestY = startY;
 
     const onMove = (ev: PointerEvent) => {
-      const next = startH - (ev.clientY - startY);
-      studio.waveformHeight = Math.max(120, Math.min(300, Math.round(next)));
+      latestY = ev.clientY;
+      if (raf === 0) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          const next = startH - (latestY - startY);
+          studio.waveformHeight = Math.max(120, Math.min(300, Math.round(next)));
+        });
+      }
     };
     const onUp = () => {
       resizingWave = false;
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -90,7 +114,7 @@
 
   <!-- Center Stage + Bottom Waveform Dock + Logs Drawer -->
   <main class="flex-1 flex flex-col overflow-hidden min-w-0">
-    {#if !studio.isWorkspaceOpen}
+    {#if studio.currentView === 'projects' || !studio.isWorkspaceOpen}
       <WelcomeDashboard />
     {:else}
       <!-- Editor & Video Split -->

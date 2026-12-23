@@ -91,6 +91,16 @@ export interface WaveformPeaksData {
   bucketCount: number;
 }
 
+export interface ProjectExportRecord {
+  id: string;
+  projectId: string;
+  filePath: string;
+  format: string;
+  cueCount: number;
+  exportedAt: number;
+  existsOnDisk: boolean;
+}
+
 export interface ProjectMeta {
   id: string;
   title: string;
@@ -102,6 +112,7 @@ export interface ProjectMeta {
   modelId: string;
   activeVersionId: string | null;
   lastExportPath: string | null;
+  exports: ProjectExportRecord[];
   cueCount: number;
   createdAt: number;
   updatedAt: number;
@@ -251,6 +262,7 @@ export type RangeShiftPreview =
     };
 
 export type ActiveTab = 'visual' | 'raw';
+export type AppView = 'projects' | 'workspace';
 export type LeftRailTab = 'studio' | 'projects' | 'batch';
 export type VideoPreviewMode = 'hidden' | 'docked' | 'pip';
 

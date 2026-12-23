@@ -2,8 +2,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Cairo", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Noto Sans Arabic", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Noto Sans Arabic", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Refined Pro Studio Dark Surface Hierarchy (Linear / Zed / NLE craft) */
   --color-studio-bg: #090b10;
@@ -104,7 +104,14 @@ textarea:focus-visible,
 }
 
 body {
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-family: var(--font-sans);
+}
+
+/* Explicit Arabic font & vertical clearance for Harakat (tashkeel) and dagger alif (U+0670) */
+textarea[dir="auto"],
+input[dir="auto"] {
+  font-family: var(--font-sans);
+  line-height: 1.85;
 }
 
 ::-webkit-scrollbar {

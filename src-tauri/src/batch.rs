@@ -218,7 +218,12 @@ impl BatchRunner {
                         std::fs::write(&final_path, content.as_bytes())
                             .map_err(|e| format!("فشل تصدير ملف SRT التلقائي: {e}"))?;
                         let path_s = final_path.to_string_lossy().to_string();
-                        let _ = db_inner.update_project_export_path(&prj.id, &path_s);
+                        let _ = db_inner.record_project_export(
+                            &prj.id,
+                            &path_s,
+                            "srt",
+                            result.cues.len(),
+                        );
                         export_path_str = Some(path_s);
                     }
 

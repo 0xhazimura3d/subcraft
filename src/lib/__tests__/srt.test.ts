@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeRangeShiftPreview,
   findActiveCueIndex,
+  findFirstVisibleCueIndex,
   formatPlayerTime,
   formatSeconds,
   hydrateCue,
@@ -58,6 +59,14 @@ describe('SRT formatting, parsing, binary search & range shift', () => {
     expect(findActiveCueIndex(cues, 7.0)).toBe(2);
     expect(findActiveCueIndex(cues, 12.0)).toBe(3);
     expect(findActiveCueIndex(cues, 15.0)).toBe(-1);
+
+    // Visible-window lower bound includes cues overlapping windowStart
+    expect(findFirstVisibleCueIndex(cues, 0)).toBe(0);
+    expect(findFirstVisibleCueIndex(cues, 2.5)).toBe(0);
+    expect(findFirstVisibleCueIndex(cues, 2.9)).toBe(0);
+    expect(findFirstVisibleCueIndex(cues, 5.5)).toBe(1);
+    expect(findFirstVisibleCueIndex(cues, 7.0)).toBe(2);
+    expect(findFirstVisibleCueIndex(cues, 20.0)).toBe(3);
   });
 
   it('parses delta strings and computes range bounds & overlap warnings', () => {

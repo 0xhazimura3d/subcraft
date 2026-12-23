@@ -15,6 +15,7 @@ import {
 import * as api from './tauri';
 import type {
   ActiveTab,
+  AppView,
   BatchItem,
   Cue,
   DesktopConfig,
@@ -24,6 +25,7 @@ import type {
   MediaProbeInfo,
   ModelCatalogResponse,
   ModelDownloadEvent,
+  ProjectExportRecord,
   ProjectMeta,
   RangeShiftPreview,
   SerializedCue,
@@ -110,6 +112,7 @@ function defaultExportPathFor(
 
 export class StudioState {
   // --- Window & Layout ---
+  currentView = $state<AppView>('projects');
   isDark = $state(true);
   isEnglish = $state(false);
   isMaximized = $state(false);
@@ -195,7 +198,12 @@ export class StudioState {
   mediaReady = $state(false);
   mediaError = $state(false);
   isPlaying = $state(false);
-  currentTime = $state(0);
+  /** High-precision non-reactive playback clock (read by canvas & click handlers). */
+  currentTime = 0;
+  /** Coarse integer-second reactive clock for transport MM:SS readout (updates at <= 1Hz). */
+  displayTime = $state(0);
+  /** UID of the single cue whose interior currently contains the playhead (avoids 60Hz CueCard fan-out). */
+  splitableCueUid = $state<string | null>(null);
   duration = $state(0);
   volume = $state(1.0);
   isMuted = $state(false);
@@ -204,6 +212,14 @@ export class StudioState {
   segmentEndStopTime: number | null = null;
   pendingCueToPlay: Cue | null = null;
   private rafId: number | null = null;
+  private playbackFrameListeners = new Set<(time: number, invalidateStatic?: boolean) => void>();
+  private pendingScrubTime: number | null = null;
+  private scrubSeekTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastMediaSeekAt = 0;
+  private needsRestorePosition = false;
+  private segmentPlayToken = 0;
+  private awaitingSegmentSeek = false;
+  private pendingSegmentSeekCleanup: (() => void) | null = null;
 
   // --- Transcription State ---
   isTranscribing = $state(false);
@@ -216,9 +232,11 @@ export class StudioState {
   cues = $state.raw<Cue[]>([]);
   cuesContentRev = $state(0);
   activeCueTextRev = $state(0);
+  qcRev = $state(0);
   findStatsRev = $state(0);
   private uidToIndex = new Map<string, number>();
   private activeCueTextTimer: ReturnType<typeof setTimeout> | null = null;
+  private qcDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private findStatsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   rawSrtText = '';
@@ -333,10 +351,8 @@ export class StudioState {
   });
 
   qcSummary = $derived.by<QcSummary>(() => {
-    const _rev = this.cuesContentRev;
-    const _txtRev = this.activeCueTextRev;
+    const _rev = this.qcRev;
     void _rev;
-    void _txtRev;
     return summarizeQc(this.cues, this.maxChars);
   });
 
@@ -415,13 +431,45 @@ export class StudioState {
     this.rebuildUidIndex();
     this.cuesContentRev += 1;
     this.activeCueTextRev += 1;
+    this.qcRev += 1;
     this.findStatsRev += 1;
+    const idx = findActiveCueIndex(next, this.currentTime);
+    this.syncSplitableCue(this.currentTime, idx);
   }
 
   private notifyCuesMutated(): void {
     this.cuesContentRev += 1;
     this.activeCueTextRev += 1;
+    this.qcRev += 1;
     this.findStatsRev += 1;
+    const idx = findActiveCueIndex(this.cues, this.currentTime);
+    this.syncSplitableCue(this.currentTime, idx);
+  }
+
+  private scheduleQcRecompute(): void {
+    if (this.qcDebounceTimer) clearTimeout(this.qcDebounceTimer);
+    this.qcDebounceTimer = setTimeout(() => {
+      this.qcDebounceTimer = null;
+      this.qcRev += 1;
+    }, 300);
+  }
+
+  findVisibleIndexForCue(cueIdx: number): number {
+    if (cueIdx < 0 || cueIdx >= this.cues.length) return -1;
+    if (!this.debouncedSearchQuery && !this.qcFilterOnly) {
+      return cueIdx;
+    }
+    const list = this.filteredIndices;
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const val = list[mid];
+      if (val === cueIdx) return mid;
+      if (val < cueIdx) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return -1;
   }
 
   private setRawSrtProgrammatic(text: string): void {
@@ -457,7 +505,7 @@ export class StudioState {
       await Promise.all([
         api.getDialects(),
         api.listModels(),
-        api.listProjects(50),
+        api.listProjects(100),
         api.listBatchItems(),
         api.getBatchRunning(),
         api.getLogs(0, 250),
@@ -528,18 +576,8 @@ export class StudioState {
       void this.refreshTelemetry();
     }, 4000);
 
-    // 5. Restore last active project if one was open
-    try {
-      const lastIdJson = await api.getSetting(ACTIVE_PROJECT_KEY);
-      if (lastIdJson) {
-        const lastId = JSON.parse(lastIdJson) as string | null;
-        if (lastId && this.projects.some((p) => p.id === lastId)) {
-          await this.openProject(lastId);
-        }
-      }
-    } catch {
-      // stay on Welcome Dashboard
-    }
+    // 5. Start on the Recent Projects page so the user chooses to resume or create a new project
+    this.currentView = 'projects';
 
     // 6. Quietly check for app updates shortly after startup
     if (this.autoCheckUpdates) {
@@ -552,7 +590,24 @@ export class StudioState {
 
   destroy(): void {
     this.stopPlaybackRaf();
+    this.clearPendingSegmentSeek();
     if (this.telemetryTimer) clearInterval(this.telemetryTimer);
+    if (this.scrubSeekTimer) {
+      clearTimeout(this.scrubSeekTimer);
+      this.scrubSeekTimer = null;
+    }
+    if (this.qcDebounceTimer) {
+      clearTimeout(this.qcDebounceTimer);
+      this.qcDebounceTimer = null;
+    }
+    if (this.activeCueTextTimer) {
+      clearTimeout(this.activeCueTextTimer);
+      this.activeCueTextTimer = null;
+    }
+    if (this.findStatsDebounceTimer) {
+      clearTimeout(this.findStatsDebounceTimer);
+      this.findStatsDebounceTimer = null;
+    }
     if (this.startupUpdateTimer) {
       clearTimeout(this.startupUpdateTimer);
       this.startupUpdateTimer = null;
@@ -561,6 +616,7 @@ export class StudioState {
       void this.pendingUpdateHandle.close().catch(() => {});
       this.pendingUpdateHandle = null;
     }
+    this.playbackFrameListeners.clear();
     for (const un of this.unlisteners) {
       try {
         un();
@@ -865,7 +921,69 @@ export class StudioState {
   // ===========================================================================
 
   async refreshProjects(): Promise<void> {
-    this.projects = await api.listProjects(50);
+    this.projects = await api.listProjects(100);
+  }
+
+  async showProjectsPage(): Promise<void> {
+    this.stopPlayback();
+    await this.flushActiveVersionToDb();
+    this.currentView = 'projects';
+    void this.refreshProjects();
+  }
+
+  returnToWorkspace(): void {
+    if (this.isWorkspaceOpen) {
+      this.currentView = 'workspace';
+    }
+  }
+
+  async renameProjectById(projectId: string, nextTitle: string): Promise<boolean> {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return false;
+    try {
+      await api.renameProject(projectId, trimmed);
+      if (this.activeProject?.id === projectId) {
+        this.activeProject = { ...this.activeProject, title: trimmed };
+      }
+      await this.refreshProjects();
+      this.pushToast('success', this.isEnglish ? 'Project renamed' : 'تمت إعادة تسمية المشروع');
+      return true;
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Failed to rename project' : 'تعذرت إعادة التسمية', {
+        detail: String(e),
+      });
+      return false;
+    }
+  }
+
+  async removeProjectExportRecord(exportId: string, projectId: string): Promise<void> {
+    try {
+      await api.deleteProjectExport(exportId);
+      if (this.activeProject?.id === projectId) {
+        this.activeProject = {
+          ...this.activeProject,
+          exports: this.activeProject.exports.filter((e) => e.id !== exportId),
+        };
+      }
+      await this.refreshProjects();
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Could not remove export record' : 'تعذر إزالة سجل التصدير', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async copyPathToClipboard(path: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(path);
+      this.pushToast('info', this.isEnglish ? 'File path copied' : 'تم نسخ مسار الملف', {
+        detail: basenameOf(path),
+      });
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Clipboard copy failed' : 'تعذر النسخ إلى الحافظة', {
+        detail: String(e),
+      });
+    }
   }
 
   async handleDroppedPaths(paths: string[]): Promise<void> {
@@ -915,9 +1033,14 @@ export class StudioState {
       this.hasVideo = probe.hasVideo;
       this.mediaError = false;
       this.mediaReady = false;
+      this.pendingCueToPlay = null;
+      this.needsRestorePosition = false;
+      this.scrollRequest = null;
       this.duration = probe.duration || 0;
-      this.currentTime = 0;
-      this.mediaUrl = api.mediaFileSrc(probe.filePath);
+      this.setPlaybackTime(0, true);
+      this.splitableCueUid = null;
+      const streamUrl = await api.registerMediaFile(probe.filePath);
+      this.mediaUrl = streamUrl || api.mediaFileSrc(probe.filePath);
 
       if (probe.hasVideo && this.videoPreviewMode === 'hidden') {
         this.videoPreviewMode = 'docked';
@@ -962,6 +1085,7 @@ export class StudioState {
         void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(prj.id));
       }
 
+      this.currentView = 'workspace';
       await this.refreshProjects();
       void this.loadWaveformForMedia(probe.filePath);
     } catch (e) {
@@ -999,6 +1123,12 @@ export class StudioState {
       if (!bundle) return;
 
       this.stopPlayback();
+      this.mediaReady = false;
+      this.pendingCueToPlay = null;
+      this.needsRestorePosition = false;
+      this.scrollRequest = null;
+      this.setPlaybackTime(0, true);
+      this.splitableCueUid = null;
       this.activeProject = bundle.project;
       this.versions = bundle.versions;
       this.activeVersionId = bundle.activeVersion?.id ?? null;
@@ -1015,7 +1145,7 @@ export class StudioState {
       }
 
       if (bundle.project.mediaPath) {
-        const ok = await api.allowAssetFile(bundle.project.mediaPath);
+        const streamUrl = await api.registerMediaFile(bundle.project.mediaPath);
         this.mediaPath = bundle.project.mediaPath;
         this.hasVideo = bundle.project.hasVideo;
         this.duration = bundle.project.mediaDuration || 0;
@@ -1032,8 +1162,8 @@ export class StudioState {
           width: 0,
           height: 0,
         };
-        if (ok) {
-          this.mediaUrl = api.mediaFileSrc(bundle.project.mediaPath);
+        if (streamUrl) {
+          this.mediaUrl = streamUrl;
           this.mediaError = false;
           void this.loadWaveformForMedia(bundle.project.mediaPath);
         } else {
@@ -1050,6 +1180,15 @@ export class StudioState {
         this.duration = 0;
       }
 
+      this.currentView = 'workspace';
+      this.trace('Project', 'openProject:ready', {
+        projectId: bundle.project.id,
+        title: bundle.project.title,
+        cues: loadedCues.length,
+        mediaPath: this.mediaPath,
+        mediaUrl: this.mediaUrl,
+        hasVideo: this.hasVideo,
+      });
       void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(bundle.project.id));
     } catch (e) {
       this.pushToast('error', this.isEnglish ? 'Failed to open project' : 'تعذر فتح المشروع', {
@@ -1068,15 +1207,21 @@ export class StudioState {
     this.mediaUrl = '';
     this.probedInfo = null;
     this.hasVideo = false;
+    this.mediaError = false;
+    this.pendingCueToPlay = null;
+    this.needsRestorePosition = false;
+    this.scrollRequest = null;
     this.waveformPeaks = null;
     this.duration = 0;
-    this.currentTime = 0;
+    this.setPlaybackTime(0, true);
+    this.splitableCueUid = null;
     this.setCuesArray([]);
     this.undoHistory.clear();
     this.syncUndoFlags();
     this.selectedUid = null;
     this.activeUid = null;
     this.setRawSrtProgrammatic('');
+    this.currentView = 'projects';
     void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(null));
     await this.refreshProjects();
   }
@@ -1114,6 +1259,7 @@ export class StudioState {
     this.activeUid = initial[0].uid;
     this.undoHistory.clear();
     this.syncUndoFlags();
+    this.currentView = 'workspace';
     void api.setSetting(ACTIVE_PROJECT_KEY, JSON.stringify(prj.id));
     await this.refreshProjects();
   }
@@ -1136,7 +1282,8 @@ export class StudioState {
     this.hasVideo = false;
     this.waveformPeaks = null;
     this.duration = 0;
-    this.currentTime = 0;
+    this.setPlaybackTime(0, true);
+    this.splitableCueUid = null;
     this.mediaReady = false;
     this.mediaError = false;
     if (this.activeProject) {
@@ -1317,6 +1464,19 @@ export class StudioState {
     }
 
     const streamed: Cue[] = [];
+    let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastStreamFlushAt = 0;
+    const flushStreamedCues = () => {
+      if (streamFlushTimer) {
+        clearTimeout(streamFlushTimer);
+        streamFlushTimer = null;
+      }
+      lastStreamFlushAt = performance.now();
+      this.cues = streamed.slice();
+      this.cuesContentRev += 1;
+      this.activeCueTextRev += 1;
+      this.scheduleQcRecompute();
+    };
     this.setCuesArray([]);
     this.undoHistory.clear();
     this.syncUndoFlags();
@@ -1348,16 +1508,32 @@ export class StudioState {
             this.progressPct = Math.round(ev.progress);
             this.liveRtf = ev.rtf;
             for (const raw of ev.cues) {
-              streamed.push(hydrateCue(raw, streamed.length));
+              const idx = streamed.length;
+              const hydrated = hydrateCue(raw, idx);
+              streamed.push(hydrated);
+              this.uidToIndex.set(hydrated.uid, idx);
             }
-            this.setCuesArray([...streamed]);
+            const elapsed = performance.now() - lastStreamFlushAt;
+            if (elapsed >= 150) {
+              flushStreamedCues();
+            } else if (!streamFlushTimer) {
+              streamFlushTimer = setTimeout(flushStreamedCues, 150 - elapsed);
+            }
           } else if (ev.type === 'done') {
+            if (streamFlushTimer) {
+              clearTimeout(streamFlushTimer);
+              streamFlushTimer = null;
+            }
             const finalCues = ev.result.cues.map((c, idx) => hydrateCue(c, idx));
             this.setCuesArray(finalCues);
             this.progressPct = 100;
             this.liveRtf = ev.result.rtf;
             void this.persistTranscribedVersion(finalCues, ev.result.elapsedSeconds, ev.result.rtf, false);
           } else if (ev.type === 'cancelled') {
+            if (streamFlushTimer) {
+              clearTimeout(streamFlushTimer);
+              streamFlushTimer = null;
+            }
             const partial = ev.cues.map((c, idx) => hydrateCue(c, idx));
             this.setCuesArray(partial);
             void this.persistTranscribedVersion(partial, 0, this.liveRtf, true);
@@ -1373,6 +1549,10 @@ export class StudioState {
         detail: String(e),
       });
     } finally {
+      if (streamFlushTimer) {
+        clearTimeout(streamFlushTimer);
+        streamFlushTimer = null;
+      }
       this.isTranscribing = false;
       this.isStoppingTranscription = false;
       this.progressMsg = '';
@@ -1490,6 +1670,7 @@ export class StudioState {
       if (this.activeTab === 'raw') {
         this.setRawSrtProgrammatic(serializeCuesToSrt(this.cues, false));
       }
+      this.currentView = 'workspace';
       await this.refreshProjects();
       this.pushToast(
         'success',
@@ -1550,9 +1731,22 @@ export class StudioState {
         overwrite,
         projectId: this.activeProject?.id ?? null,
       });
-      if (format === 'srt' && this.activeProject) {
-        this.activeProject = { ...this.activeProject, lastExportPath: res.savedPath };
-        this.hasUnsavedExport = false;
+      if (this.activeProject) {
+        const nextExports: ProjectExportRecord[] = res.exportRecord
+          ? [
+              res.exportRecord,
+              ...this.activeProject.exports.filter((e) => e.id !== res.exportRecord!.id),
+            ]
+          : this.activeProject.exports;
+        this.activeProject = {
+          ...this.activeProject,
+          lastExportPath: format === 'srt' ? res.savedPath : this.activeProject.lastExportPath,
+          exports: nextExports,
+        };
+        if (format === 'srt') {
+          this.hasUnsavedExport = false;
+        }
+        void this.refreshProjects();
       }
       this.pushToast(
         'success',
@@ -1667,53 +1861,230 @@ export class StudioState {
   // Playback Engine (Single <video>/<audio> synced at 60fps via rAF)
   // ===========================================================================
 
+  private mediaSnapshot(): Record<string, unknown> {
+    const el = this.mediaElement;
+    return {
+      view: this.currentView,
+      hasEl: Boolean(el),
+      mediaUrl: this.mediaUrl || null,
+      elSrc: el?.currentSrc || el?.getAttribute('src') || null,
+      readyState: el?.readyState ?? null,
+      networkState: el?.networkState ?? null,
+      paused: el?.paused ?? null,
+      seeking: el?.seeking ?? null,
+      elTime: el ? Number(el.currentTime.toFixed(3)) : null,
+      elDur: el && Number.isFinite(el.duration) ? Number(el.duration.toFixed(3)) : null,
+      elError: el?.error ? { code: el.error.code, message: el.error.message } : null,
+      mediaReady: this.mediaReady,
+      mediaError: this.mediaError,
+      isPlaying: this.isPlaying,
+      studioTime: Number(this.currentTime.toFixed(3)),
+      segmentEnd: this.segmentEndStopTime,
+      awaitingSeek: this.awaitingSegmentSeek,
+      pendingCue: this.pendingCueToPlay ? `#${this.pendingCueToPlay.id}(${this.pendingCueToPlay.uid})` : null,
+      token: this.segmentPlayToken,
+    };
+  }
+
+  trace(
+    scope: string,
+    action: string,
+    detail?: Record<string, unknown>,
+    level: 'log' | 'warn' | 'error' = 'log'
+  ): void {
+    const ts = new Date().toISOString().slice(11, 23);
+    const prefix = `[SubCraft ${ts}][${scope}] ${action}`;
+    if (level === 'error') {
+      console.error(prefix, detail ?? '');
+    } else if (level === 'warn') {
+      console.warn(prefix, detail ?? '');
+    } else {
+      console.log(prefix, detail ?? '');
+    }
+  }
+
   bindMediaElement(el: HTMLMediaElement | null): void {
-    this.mediaElement = el;
+    if (this.mediaElement !== el) {
+      this.clearPendingSegmentSeek();
+      this.mediaElement = el;
+      this.mediaReady = Boolean(el && el.readyState >= 1);
+      this.needsRestorePosition = Boolean(el && this.currentTime > 0 && !this.pendingCueToPlay);
+      this.trace('Player', 'bindMediaElement', {
+        mounted: Boolean(el),
+        needsRestorePosition: this.needsRestorePosition,
+        state: this.mediaSnapshot(),
+      });
+    }
     if (el) {
       el.volume = this.isMuted ? 0 : this.volume;
       el.playbackRate = this.playbackSpeed;
     }
   }
 
-  onMediaLoaded(): void {
-    if (!this.mediaElement) return;
+  onMediaMetadataLoaded(): void {
+    const el = this.mediaElement;
+    if (!el) return;
     this.mediaReady = true;
     this.mediaError = false;
-    if (Number.isFinite(this.mediaElement.duration) && this.mediaElement.duration > 0) {
-      this.duration = this.mediaElement.duration;
+    if (Number.isFinite(el.duration) && el.duration > 0) {
+      this.duration = el.duration;
     }
-    this.mediaElement.playbackRate = this.playbackSpeed;
-    this.mediaElement.volume = this.isMuted ? 0 : this.volume;
+    el.playbackRate = this.playbackSpeed;
+    el.volume = this.isMuted ? 0 : this.volume;
+    this.trace('Player', 'event:loadedmetadata', this.mediaSnapshot());
 
     if (this.pendingCueToPlay) {
       const cue = this.pendingCueToPlay;
       this.pendingCueToPlay = null;
+      this.needsRestorePosition = false;
+      this.trace('Player', 'resumePendingCueFromMetadata', { cueId: cue.id, uid: cue.uid });
+      this.playCueSegment(cue);
+      return;
+    }
+
+    if (this.needsRestorePosition) {
+      this.needsRestorePosition = false;
+      if (this.currentTime > 0 && Math.abs(el.currentTime - this.currentTime) > 0.25) {
+        const target =
+          this.duration > 0 ? Math.min(this.currentTime, this.duration) : this.currentTime;
+        this.trace('Player', 'restorePositionOnMount', { target });
+        el.currentTime = target;
+      }
+    }
+  }
+
+  onMediaCanPlay(): void {
+    const el = this.mediaElement;
+    if (!el) return;
+    this.mediaReady = true;
+    this.mediaError = false;
+    this.trace('Player', 'event:canplay', this.mediaSnapshot());
+    if (this.pendingCueToPlay) {
+      const cue = this.pendingCueToPlay;
+      this.pendingCueToPlay = null;
+      this.needsRestorePosition = false;
+      this.trace('Player', 'resumePendingCueFromCanPlay', { cueId: cue.id, uid: cue.uid });
       this.playCueSegment(cue);
     }
   }
 
+  onMediaSeeking(): void {
+    this.trace('Player', 'event:seeking', this.mediaSnapshot());
+  }
+
+  onMediaWaiting(): void {
+    this.trace('Player', 'event:waiting', this.mediaSnapshot(), 'warn');
+  }
+
+  onMediaStalled(): void {
+    this.trace('Player', 'event:stalled', this.mediaSnapshot(), 'warn');
+  }
+
+  private clearPendingSegmentSeek(): void {
+    if (this.pendingSegmentSeekCleanup) {
+      this.pendingSegmentSeekCleanup();
+      this.pendingSegmentSeekCleanup = null;
+    }
+    this.awaitingSegmentSeek = false;
+  }
+
   onMediaError(): void {
     if (!this.mediaUrl) return;
+    const err = this.mediaElement?.error;
+    const code = err?.code ?? 0;
+    const msg = err?.message || 'Unknown media error';
+    this.trace('Player', 'event:error', { code, msg, state: this.mediaSnapshot() }, 'error');
+    void api.logAppEvent('Media', 'ERROR', `Playback error (code=${code}): ${msg}`);
     this.mediaError = true;
     this.mediaReady = false;
     this.isPlaying = false;
+    this.clearPendingSegmentSeek();
     this.stopPlaybackRaf();
   }
 
   onMediaPlay(): void {
     this.isPlaying = true;
+    this.trace('Player', 'event:play', this.mediaSnapshot());
     this.startPlaybackRaf();
   }
 
   onMediaPause(): void {
     this.isPlaying = false;
+    this.trace('Player', 'event:pause', this.mediaSnapshot());
     this.stopPlaybackRaf();
   }
 
   onMediaEnded(): void {
     this.isPlaying = false;
     this.segmentEndStopTime = null;
+    this.trace('Player', 'event:ended', this.mediaSnapshot());
     this.stopPlaybackRaf();
+  }
+
+  onPlaybackFrame(cb: (time: number, invalidateStatic?: boolean) => void): () => void {
+    this.playbackFrameListeners.add(cb);
+    return () => {
+      this.playbackFrameListeners.delete(cb);
+    };
+  }
+
+  private emitPlaybackFrame(time: number, invalidateStatic = false): void {
+    for (const cb of this.playbackFrameListeners) {
+      cb(time, invalidateStatic);
+    }
+  }
+
+  private setPlaybackTime(timeSec: number, emit = true): void {
+    this.currentTime = timeSec;
+    const sec = Math.floor(Math.max(0, timeSec));
+    if (sec !== this.displayTime) {
+      this.displayTime = sec;
+    }
+    if (emit) {
+      this.emitPlaybackFrame(timeSec, false);
+    }
+  }
+
+  private syncSplitableCue(timeSec: number, activeIdx: number): void {
+    const cue = activeIdx !== -1 ? this.cues[activeIdx] : null;
+    const next = cue && timeSec > cue.start + 0.2 && timeSec < cue.end - 0.2 ? cue.uid : null;
+    if (next !== this.splitableCueUid) {
+      this.splitableCueUid = next;
+    }
+  }
+
+  onMediaSeeked(): void {
+    this.trace('Player', 'event:seeked', this.mediaSnapshot());
+    this.flushPendingScrubSeek(false);
+    if (this.mediaElement && !this.awaitingSegmentSeek) {
+      this.setPlaybackTime(this.mediaElement.currentTime, true);
+    }
+  }
+
+  private flushPendingScrubSeek(force: boolean): void {
+    const el = this.mediaElement;
+    if (this.pendingScrubTime === null || !el) return;
+
+    const now = performance.now();
+    if (!force && (el.seeking || now - this.lastMediaSeekAt < 50)) {
+      if (!this.scrubSeekTimer) {
+        const wait = Math.max(16, 50 - (now - this.lastMediaSeekAt));
+        this.scrubSeekTimer = setTimeout(() => {
+          this.scrubSeekTimer = null;
+          this.flushPendingScrubSeek(false);
+        }, wait);
+      }
+      return;
+    }
+
+    if (this.scrubSeekTimer) {
+      clearTimeout(this.scrubSeekTimer);
+      this.scrubSeekTimer = null;
+    }
+    const target = this.pendingScrubTime;
+    this.pendingScrubTime = null;
+    this.lastMediaSeekAt = now;
+    el.currentTime = target;
   }
 
   private startPlaybackRaf(): void {
@@ -1724,13 +2095,31 @@ export class StudioState {
         this.rafId = null;
         return;
       }
+
+      // While a seek is in flight, avoid reading stale pre-seek currentTime or falsely stopping
+      if (el.seeking || this.awaitingSegmentSeek) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+
       const t = el.currentTime;
-      this.currentTime = t;
+      this.setPlaybackTime(t, true);
 
       if (this.segmentEndStopTime !== null && t >= this.segmentEndStopTime) {
         if (this.loopSelectedCue && this.activeCueObj) {
-          el.currentTime = this.activeCueObj.start;
+          this.trace('Player', 'segmentLoopRestart', {
+            t: Number(t.toFixed(3)),
+            stopAt: this.segmentEndStopTime,
+            loopTo: this.activeCueObj.start,
+          });
+          el.currentTime = Math.max(0, this.activeCueObj.start);
+          this.rafId = requestAnimationFrame(tick);
+          return;
         } else {
+          this.trace('Player', 'segmentEndReached', {
+            t: Number(t.toFixed(3)),
+            stopAt: this.segmentEndStopTime,
+          });
           el.pause();
           this.segmentEndStopTime = null;
           this.rafId = null;
@@ -1739,12 +2128,13 @@ export class StudioState {
       }
 
       const idx = findActiveCueIndex(this.cues, t);
+      this.syncSplitableCue(t, idx);
       const nextUid = idx !== -1 ? this.cues[idx].uid : null;
       if (nextUid !== this.activeUid) {
         this.activeUid = nextUid;
         if (nextUid && !this.focusedCueUid) {
           this.selectedUid = nextUid;
-          const visIdx = this.filteredIndices.indexOf(idx);
+          const visIdx = this.findVisibleIndexForCue(idx);
           if (visIdx !== -1) this.requestScrollToVisibleIndex(visIdx);
         }
       }
@@ -1763,6 +2153,14 @@ export class StudioState {
 
   stopPlayback(): void {
     this.stopPlaybackRaf();
+    this.segmentPlayToken += 1;
+    this.clearPendingSegmentSeek();
+    this.pendingCueToPlay = null;
+    this.pendingScrubTime = null;
+    if (this.scrubSeekTimer) {
+      clearTimeout(this.scrubSeekTimer);
+      this.scrubSeekTimer = null;
+    }
     if (this.mediaElement && !this.mediaElement.paused) {
       this.mediaElement.pause();
     }
@@ -1771,24 +2169,75 @@ export class StudioState {
   }
 
   togglePlay(): void {
-    if (!this.mediaElement || !this.mediaUrl) return;
+    const el = this.mediaElement;
+    this.trace('Action', 'togglePlay', this.mediaSnapshot());
+    if (!el || !this.mediaUrl) return;
+    this.segmentPlayToken += 1;
+    this.clearPendingSegmentSeek();
     this.segmentEndStopTime = null;
-    if (this.mediaElement.paused) {
-      void this.mediaElement.play().catch(() => {});
+    if (el.error) {
+      this.trace('Player', 'togglePlay:recoverFromError', this.mediaSnapshot(), 'warn');
+      try {
+        el.load();
+      } catch {
+        // ignore
+      }
+    }
+    if (el.paused) {
+      void el.play().catch((err) => {
+        this.trace('Player', 'togglePlay:rejected', { err: String(err), state: this.mediaSnapshot() }, 'error');
+        void api.logAppEvent('Media', 'WARN', `togglePlay() rejected: ${String(err)}`);
+      });
     } else {
-      this.mediaElement.pause();
+      el.pause();
     }
   }
 
   seekTo(timeSec: number): void {
     const clamped = Math.max(0, this.duration > 0 ? Math.min(this.duration, timeSec) : timeSec);
-    this.currentTime = clamped;
+    this.trace('Action', 'seekTo', { requested: timeSec, clamped, state: this.mediaSnapshot() });
+    this.segmentPlayToken += 1;
+    this.clearPendingSegmentSeek();
+    this.pendingCueToPlay = null;
+    this.pendingScrubTime = null;
+    if (this.scrubSeekTimer) {
+      clearTimeout(this.scrubSeekTimer);
+      this.scrubSeekTimer = null;
+    }
     this.segmentEndStopTime = null;
     if (this.mediaElement) {
       this.mediaElement.currentTime = clamped;
+      this.lastMediaSeekAt = performance.now();
     }
     const idx = findActiveCueIndex(this.cues, clamped);
     this.activeUid = idx !== -1 ? this.cues[idx].uid : null;
+    this.syncSplitableCue(clamped, idx);
+    this.setPlaybackTime(clamped, true);
+  }
+
+  /**
+   * High-frequency scrub helper for waveform dragging: moves the visual playhead at 60–120fps
+   * while coalescing video decoder seeks so H.264/HEVC/VP9 playback never stalls.
+   */
+  scrubTo(timeSec: number): void {
+    const clamped = Math.max(0, this.duration > 0 ? Math.min(this.duration, timeSec) : timeSec);
+    this.segmentPlayToken += 1;
+    this.clearPendingSegmentSeek();
+    this.pendingCueToPlay = null;
+    this.segmentEndStopTime = null;
+    const idx = findActiveCueIndex(this.cues, clamped);
+    this.activeUid = idx !== -1 ? this.cues[idx].uid : null;
+    this.syncSplitableCue(clamped, idx);
+    this.setPlaybackTime(clamped, true);
+
+    if (this.mediaElement) {
+      this.pendingScrubTime = clamped;
+      this.flushPendingScrubSeek(false);
+    }
+  }
+
+  finishScrub(): void {
+    this.flushPendingScrubSeek(true);
   }
 
   seekRelative(deltaSec: number): void {
@@ -1820,15 +2269,116 @@ export class StudioState {
     if (!cue) return;
     this.selectedUid = cue.uid;
     this.activeUid = cue.uid;
-    if (!this.mediaElement || !this.mediaUrl) return;
-    if (!this.mediaReady) {
-      this.pendingCueToPlay = cue;
+    const el = this.mediaElement;
+    this.trace('Action', 'playCueSegment', {
+      cueId: cue.id,
+      uid: cue.uid,
+      start: cue.start,
+      end: cue.end,
+      state: this.mediaSnapshot(),
+    });
+    if (!el || !this.mediaUrl) {
+      this.trace('Player', 'playCueSegment:aborted(noElOrUrl)', this.mediaSnapshot(), 'warn');
       return;
     }
-    this.mediaElement.currentTime = Math.max(0, cue.start);
-    this.currentTime = Math.max(0, cue.start);
-    this.segmentEndStopTime = cue.end;
-    void this.mediaElement.play().catch(() => {});
+
+    this.pendingScrubTime = null;
+    if (this.scrubSeekTimer) {
+      clearTimeout(this.scrubSeekTimer);
+      this.scrubSeekTimer = null;
+    }
+    this.clearPendingSegmentSeek();
+    this.segmentPlayToken += 1;
+    const token = this.segmentPlayToken;
+
+    if (el.error || el.readyState < 1) {
+      this.mediaReady = false;
+      this.pendingCueToPlay = cue;
+      this.trace('Player', 'playCueSegment:deferredUntilReady', this.mediaSnapshot(), 'warn');
+      // Only reload if errored or idle; never abort an already in-progress NETWORK_LOADING fetch
+      if (el.error || el.networkState === 0 || el.networkState === 3) {
+        try {
+          el.load();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    const maxDur =
+      Number.isFinite(el.duration) && el.duration > 0 ? el.duration : this.duration;
+    const startSec = Math.max(
+      0,
+      maxDur > 0 ? Math.min(cue.start, Math.max(0, maxDur - 0.05)) : cue.start
+    );
+    const endSec = Math.max(startSec + 0.1, cue.end);
+
+    this.needsRestorePosition = false;
+    this.segmentEndStopTime = endSec;
+    this.syncSplitableCue(startSec, this.findCueIndexByUid(cue.uid));
+    this.setPlaybackTime(startSec, true);
+
+    const startPlaying = (reason: string) => {
+      if (this.segmentPlayToken !== token || this.mediaElement !== el) {
+        this.trace('Player', 'playCueSegment:staleTokenIgnored', { reason, token, curToken: this.segmentPlayToken });
+        return;
+      }
+      this.awaitingSegmentSeek = false;
+      this.segmentEndStopTime = endSec;
+      this.setPlaybackTime(el.seeking ? startSec : el.currentTime, true);
+      this.trace('Player', `playCueSegment:callingPlay(${reason})`, {
+        startSec,
+        endSec,
+        state: this.mediaSnapshot(),
+      });
+      void el
+        .play()
+        .then(() => {
+          if (this.segmentPlayToken !== token || this.mediaElement !== el) return;
+          this.trace('Player', 'playCueSegment:playResolved', this.mediaSnapshot());
+          if (startSec > 0.25 && el.currentTime < startSec - 0.5 && !el.seeking) {
+            this.trace('Player', 'playCueSegment:reSeekAfterZeroReset', {
+              startSec,
+              elTime: el.currentTime,
+            }, 'warn');
+            el.currentTime = startSec;
+            this.setPlaybackTime(startSec, true);
+          }
+        })
+        .catch((err) => {
+          this.trace('Player', 'playCueSegment:playRejected', { err: String(err), state: this.mediaSnapshot() }, 'error');
+          void api.logAppEvent('Media', 'WARN', `play() rejected: ${String(err)}`);
+        });
+    };
+
+    // Pause before seeking so WebKitGTK/GStreamer completes the seek cleanly instead of resetting to 0
+    if (!el.paused) {
+      el.pause();
+    }
+
+    if (Math.abs(el.currentTime - startSec) <= 0.03) {
+      startPlaying('alreadyAtStart');
+      return;
+    }
+
+    this.awaitingSegmentSeek = true;
+    const onSeekedOnce = () => {
+      this.clearPendingSegmentSeek();
+      startPlaying('seeked');
+    };
+    el.addEventListener('seeked', onSeekedOnce, { once: true });
+    const fallbackTimer = setTimeout(() => {
+      this.clearPendingSegmentSeek();
+      startPlaying('fallbackTimeout');
+    }, 450);
+    this.pendingSegmentSeekCleanup = () => {
+      el.removeEventListener('seeked', onSeekedOnce);
+      clearTimeout(fallbackTimer);
+    };
+
+    this.trace('Player', 'playCueSegment:seeking', { from: el.currentTime, to: startSec, endSec });
+    el.currentTime = startSec;
   }
 
   getSelectedOrFirstCue(): Cue | null {
@@ -1883,6 +2433,8 @@ export class StudioState {
       this.activeCueTextRev += 1;
     }, 60);
 
+    this.scheduleQcRecompute();
+
     if (this.findReplaceOpen) {
       if (this.findStatsDebounceTimer) clearTimeout(this.findStatsDebounceTimer);
       this.findStatsDebounceTimer = setTimeout(() => {
@@ -1921,7 +2473,7 @@ export class StudioState {
     this.commitCueTimeEdit(uid, prevStart, prevEnd, nextStart, nextEnd);
   }
 
-  /** Live-preview cue time change during waveform edge drag (no undo push until release). */
+  /** Live-preview cue time change during waveform edge drag (no global Svelte/QC churn until release). */
   previewCueTimeDrag(uid: string, start: number, end: number): void {
     const idx = this.findCueIndexByUid(uid);
     if (idx === -1) return;
@@ -1930,7 +2482,7 @@ export class StudioState {
     cue.end = roundMs(Math.max(cue.start + 0.1, end));
     cue.start_formatted = formatSeconds(cue.start);
     cue.end_formatted = formatSeconds(cue.end);
-    this.cuesContentRev += 1;
+    this.emitPlaybackFrame(this.currentTime, true);
   }
 
   /** Commit final cue timing change as a single UndoHistory step. */
@@ -2045,6 +2597,12 @@ export class StudioState {
     this.syncUndoFlags();
     this.setCuesArray(next);
     this.selectedUid = merged.uid;
+    this.trace('Cue', 'mergeWithNext', {
+      index: idx,
+      uid: merged.uid,
+      removedUid: b.uid,
+      newCueCount: next.length,
+    });
     this.scheduleAutoSave(true);
   }
 
@@ -2111,7 +2669,7 @@ export class StudioState {
     this.syncUndoFlags();
     this.setCuesArray(next);
     this.selectedUid = inserted.uid;
-    const visIdx = this.filteredIndices.indexOf(insertIdx);
+    const visIdx = this.findVisibleIndexForCue(insertIdx);
     if (visIdx !== -1) this.requestScrollToVisibleIndex(visIdx);
     this.scheduleAutoSave(true);
   }
@@ -2390,6 +2948,7 @@ export class StudioState {
 
   requestScrollToVisibleIndex(index: number): void {
     this.scrollToken += 1;
+    this.trace('List', 'requestScrollToVisibleIndex', { index, token: this.scrollToken });
     this.scrollRequest = { index, token: this.scrollToken };
   }
 
@@ -2397,7 +2956,7 @@ export class StudioState {
     const list = this.filteredIndices;
     if (list.length === 0) return;
     const curCueIdx = this.selectedCueIndex;
-    const curVis = list.indexOf(curCueIdx);
+    const curVis = this.findVisibleIndexForCue(curCueIdx);
     const nextVis =
       curVis === -1 ? 0 : Math.max(0, Math.min(list.length - 1, curVis + delta));
     const nextCue = this.cues[list[nextVis]];

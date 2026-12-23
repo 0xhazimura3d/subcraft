@@ -1,10 +1,14 @@
 //! Tauri v2 IPC command handlers for SubCraft Desktop Studio.
 
 use crate::batch::{BatchRunOptions, BatchRunner};
-use crate::db::{BatchItem, Database, ProjectBundle, ProjectMeta, VersionMeta, VersionRecord};
+use crate::db::{
+    BatchItem, Database, ProjectBundle, ProjectExportRecord, ProjectMeta, VersionMeta,
+    VersionRecord,
+};
 use crate::dialects::{list_dialects, DialectInfo};
 use crate::logs::{current_rss_mb, LogEntry, LogStore, TelemetrySnapshot};
 use crate::media::{extract_or_load_peaks, probe_media, MediaProbeInfo, DEFAULT_PEAKS_PER_SEC};
+use crate::media_server::MediaServer;
 use crate::models::{
     delete_model_file, inspect_catalog, DownloadManager, ModelCatalogResponse, ModelDownloadEvent,
 };
@@ -34,6 +38,7 @@ pub struct AppState {
     pub downloads: Arc<DownloadManager>,
     pub batch: Arc<BatchRunner>,
     pub logs: Arc<LogStore>,
+    pub media_server: Arc<MediaServer>,
     pub minimize_to_tray: AtomicBool,
 }
 
@@ -48,9 +53,15 @@ pub fn get_dialects() -> Vec<DialectInfo> {
 }
 
 #[tauri::command]
-pub fn list_models(state: State<'_, AppState>) -> ModelCatalogResponse {
-    let (loaded_id, _) = state.whisper.loaded_model_info();
-    inspect_catalog(&state.models_dir, loaded_id.as_deref())
+pub async fn list_models(state: State<'_, AppState>) -> Result<ModelCatalogResponse, String> {
+    let whisper = Arc::clone(&state.whisper);
+    let models_dir = state.models_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let (loaded_id, _) = whisper.loaded_model_info();
+        inspect_catalog(&models_dir, loaded_id.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -134,6 +145,20 @@ pub fn allow_asset_file(app: AppHandle, file_path: String) -> bool {
     } else {
         false
     }
+}
+
+#[tauri::command]
+pub fn register_media_file(
+    app: AppHandle,
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Option<String> {
+    let p = PathBuf::from(file_path);
+    if !p.is_file() {
+        return None;
+    }
+    allow_media_path(&app, &p);
+    state.media_server.register_file(&p)
 }
 
 #[tauri::command]
@@ -228,17 +253,27 @@ pub fn set_minimize_to_tray(enabled: bool, state: State<'_, AppState>) {
 // -----------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn list_projects(limit: Option<usize>, state: State<'_, AppState>) -> Result<Vec<ProjectMeta>, String> {
-    state.db.list_projects(limit.unwrap_or(50))
+pub async fn list_projects(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProjectMeta>, String> {
+    let db = Arc::clone(&state.db);
+    let lim = limit.unwrap_or(50);
+    tokio::task::spawn_blocking(move || db.list_projects(lim))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn load_project(
+pub async fn load_project(
     app: AppHandle,
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<Option<ProjectBundle>, String> {
-    let bundle = state.db.load_project_bundle(&project_id)?;
+    let db = Arc::clone(&state.db);
+    let bundle = tokio::task::spawn_blocking(move || db.load_project_bundle(&project_id))
+        .await
+        .map_err(|e| e.to_string())??;
     if let Some(ref b) = bundle {
         if let Some(ref mp) = b.project.media_path {
             let p = Path::new(mp);
@@ -283,12 +318,26 @@ pub fn create_project(
 }
 
 #[tauri::command]
-pub fn rename_project(
+pub async fn rename_project(
     project_id: String,
     title: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.db.rename_project(&project_id, &title)
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.rename_project(&project_id, &title))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn delete_project_export(
+    export_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.delete_project_export(&export_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -319,7 +368,7 @@ pub fn update_project_media(
 }
 
 #[tauri::command]
-pub fn create_version(
+pub async fn create_version(
     project_id: String,
     label: String,
     dialect_id: String,
@@ -328,30 +377,39 @@ pub fn create_version(
     is_modified: bool,
     state: State<'_, AppState>,
 ) -> Result<VersionMeta, String> {
-    state
-        .db
-        .create_version(&project_id, &label, &dialect_id, &model_id, &cues, is_modified)
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.create_version(&project_id, &label, &dialect_id, &model_id, &cues, is_modified)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn save_version_cues(
+pub async fn save_version_cues(
     project_id: String,
     version_id: String,
     cues: Vec<SubtitleCue>,
     is_modified: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state
-        .db
-        .save_version_cues(&project_id, &version_id, &cues, is_modified)
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || {
+        db.save_version_cues(&project_id, &version_id, &cues, is_modified)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_version(
+pub async fn get_version(
     version_id: String,
     state: State<'_, AppState>,
 ) -> Result<Option<VersionRecord>, String> {
-    state.db.get_version(&version_id)
+    let db = Arc::clone(&state.db);
+    tokio::task::spawn_blocking(move || db.get_version(&version_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -398,55 +456,65 @@ pub struct ExportDiskArgs {
 pub struct ExportDiskResult {
     pub saved_path: String,
     pub cue_count: usize,
+    pub export_record: Option<ProjectExportRecord>,
 }
 
 #[tauri::command]
-pub fn export_subtitles_to_path(
+pub async fn export_subtitles_to_path(
     args: ExportDiskArgs,
     state: State<'_, AppState>,
 ) -> Result<ExportDiskResult, String> {
-    let cues = if args.normalize_youtube {
-        normalize_cues_for_youtube(&args.cues, 0.8, true)
-    } else {
-        args.cues
-    };
+    let db = Arc::clone(&state.db);
+    let logs = Arc::clone(&state.logs);
+    tokio::task::spawn_blocking(move || {
+        let cues = if args.normalize_youtube {
+            normalize_cues_for_youtube(&args.cues, 0.8, true)
+        } else {
+            args.cues
+        };
 
-    let content = match args.format.to_lowercase().as_str() {
-        "srt" => cues_to_srt(&cues, args.use_rtl_mark),
-        "vtt" => cues_to_vtt(&cues, args.use_rtl_mark),
-        "txt" => cues_to_txt(&cues),
-        other => return Err(format!("تنسيق التصدير غير مدعوم: {other}")),
-    };
+        let fmt_lower = args.format.to_lowercase();
+        let content = match fmt_lower.as_str() {
+            "srt" => cues_to_srt(&cues, args.use_rtl_mark),
+            "vtt" => cues_to_vtt(&cues, args.use_rtl_mark),
+            "txt" => cues_to_txt(&cues),
+            other => return Err(format!("تنسيق التصدير غير مدعوم: {other}")),
+        };
 
-    let target = resolve_versioned_path(Path::new(&args.dest_path), args.overwrite);
-    if let Some(parent) = target.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    std::fs::write(&target, content.as_bytes())
-        .map_err(|e| format!("فشل حفظ الملف على القرص: {e}"))?;
-
-    let saved_path = target.to_string_lossy().to_string();
-    if let Some(ref pid) = args.project_id {
-        if args.format.eq_ignore_ascii_case("srt") {
-            let _ = state.db.update_project_export_path(pid, &saved_path);
+        let target = resolve_versioned_path(Path::new(&args.dest_path), args.overwrite);
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
-    }
+        std::fs::write(&target, content.as_bytes())
+            .map_err(|e| format!("فشل حفظ الملف على القرص: {e}"))?;
 
-    state.logs.log(
-        "Export",
-        "SUCCESS",
-        format!(
-            "Saved {} cues ({}) to {}",
-            cues.len(),
-            args.format.to_uppercase(),
-            saved_path
-        ),
-    );
+        let saved_path = target.to_string_lossy().to_string();
+        let export_record = if let Some(ref pid) = args.project_id {
+            db.record_project_export(pid, &saved_path, &fmt_lower, cues.len())
+                .ok()
+        } else {
+            None
+        };
 
-    Ok(ExportDiskResult {
-        saved_path,
-        cue_count: cues.len(),
+        logs.log(
+            "Export",
+            "SUCCESS",
+            format!(
+                "Saved {} cues ({}) to {}",
+                cues.len(),
+                args.format.to_uppercase(),
+                saved_path
+            ),
+        );
+
+        Ok(ExportDiskResult {
+            saved_path,
+            cue_count: cues.len(),
+            export_record,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Serialize)]
@@ -458,29 +526,34 @@ pub struct ImportedSrtResult {
 }
 
 #[tauri::command]
-pub fn import_srt_file(
+pub async fn import_srt_file(
     file_path: String,
     state: State<'_, AppState>,
 ) -> Result<ImportedSrtResult, String> {
-    let p = Path::new(&file_path);
-    let content =
-        std::fs::read_to_string(p).map_err(|e| format!("تعذر قراءة ملف SRT: {e}"))?;
-    let cues = parse_srt(&content);
-    let filename = p
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("subtitles.srt")
-        .to_string();
-    state.logs.log(
-        "Import",
-        "INFO",
-        format!("Imported {} cues from '{}'", cues.len(), filename),
-    );
-    Ok(ImportedSrtResult {
-        filename,
-        file_path,
-        cues,
+    let logs = Arc::clone(&state.logs);
+    tokio::task::spawn_blocking(move || {
+        let p = Path::new(&file_path);
+        let content =
+            std::fs::read_to_string(p).map_err(|e| format!("تعذر قراءة ملف SRT: {e}"))?;
+        let cues = parse_srt(&content);
+        let filename = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("subtitles.srt")
+            .to_string();
+        logs.log(
+            "Import",
+            "INFO",
+            format!("Imported {} cues from '{}'", cues.len(), filename),
+        );
+        Ok(ImportedSrtResult {
+            filename,
+            file_path,
+            cues,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // -----------------------------------------------------------------------------
@@ -581,14 +654,19 @@ pub fn log_app_event(
 }
 
 #[tauri::command]
-pub fn get_telemetry(state: State<'_, AppState>) -> TelemetrySnapshot {
-    let (loaded_id, loaded_name) = state.whisper.loaded_model_info();
-    TelemetrySnapshot {
-        rss_mb: current_rss_mb(),
-        loaded_model_id: loaded_id,
-        loaded_model_name: loaded_name,
-        physical_cores: num_cpus::get_physical().max(1),
-        logical_cores: num_cpus::get().max(1),
-        last_rtf: state.whisper.last_rtf(),
-    }
+pub async fn get_telemetry(state: State<'_, AppState>) -> Result<TelemetrySnapshot, String> {
+    let whisper = Arc::clone(&state.whisper);
+    tokio::task::spawn_blocking(move || {
+        let (loaded_id, loaded_name) = whisper.loaded_model_info();
+        TelemetrySnapshot {
+            rss_mb: current_rss_mb(),
+            loaded_model_id: loaded_id,
+            loaded_model_name: loaded_name,
+            physical_cores: num_cpus::get_physical().max(1),
+            logical_cores: num_cpus::get().max(1),
+            last_rtf: whisper.last_rtf(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }

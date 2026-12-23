@@ -13,6 +13,7 @@ import type {
   ModelCatalogResponse,
   ModelDownloadEvent,
   ProjectBundle,
+  ProjectExportRecord,
   ProjectMeta,
   SerializedCue,
   SpeedPreset,
@@ -192,6 +193,10 @@ export async function allowAssetFile(filePath: string): Promise<boolean> {
   return invoke<boolean>('allow_asset_file', { filePath });
 }
 
+export async function registerMediaFile(filePath: string): Promise<string | null> {
+  return invoke<string | null>('register_media_file', { filePath });
+}
+
 export async function getWaveformPeaks(
   filePath: string,
   peaksPerSec = 100
@@ -294,6 +299,10 @@ export async function deleteProject(projectId: string): Promise<void> {
   return invoke<void>('delete_project', { projectId });
 }
 
+export async function deleteProjectExport(exportId: string): Promise<void> {
+  return invoke<void>('delete_project_export', { exportId });
+}
+
 export async function updateProjectMedia(args: {
   projectId: string;
   mediaPath: string | null;
@@ -352,7 +361,7 @@ export async function exportSubtitlesToPath(args: {
   normalizeYoutube: boolean;
   overwrite: boolean;
   projectId: string | null;
-}): Promise<{ savedPath: string; cueCount: number }> {
+}): Promise<{ savedPath: string; cueCount: number; exportRecord: ProjectExportRecord | null }> {
   return invoke('export_subtitles_to_path', { args });
 }
 
