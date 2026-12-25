@@ -374,7 +374,7 @@
     const viewEndSec = (scrollLeft + w) / zoom;
     const firstCueIdx = findFirstVisibleCueIndex(cues, viewStartSec);
 
-    sCtx.font = '700 10px "Noto Sans Arabic", sans-serif';
+    sCtx.font = '700 10px "Amiri", "Noto Sans Arabic", sans-serif';
     sCtx.textBaseline = 'top';
 
     for (let i = firstCueIdx; i < cues.length; i++) {

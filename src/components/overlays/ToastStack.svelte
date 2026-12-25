@@ -28,9 +28,9 @@
         </div>
 
         <div class="flex-1 min-w-0 space-y-1">
-          <div class="font-bold text-slate-900 dark:text-slate-100 leading-snug">{toast.title}</div>
+          <div class="font-bold text-slate-900 dark:text-slate-100 leading-[1.7]">{toast.title}</div>
           {#if toast.detail}
-            <div class="text-[11px] text-slate-500 dark:text-slate-400 break-words leading-snug">
+            <div class="text-[11px] text-slate-500 dark:text-slate-400 break-words leading-[1.7]">
               {toast.detail}
             </div>
           {/if}

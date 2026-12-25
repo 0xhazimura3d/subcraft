@@ -104,7 +104,7 @@
 
             <div
               dir="auto"
-              class="max-h-44 overflow-y-auto rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border p-3 text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed select-text"
+              class="max-h-44 overflow-y-auto rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border p-3 text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-[1.7] select-text"
             >
               {studio.availableUpdate.body ??
                 (studio.isEnglish

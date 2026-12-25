@@ -43,7 +43,7 @@
       dir="ltr"
       wrap="off"
       spellcheck="false"
-      class="flex-1 w-full min-h-[420px] bg-dark-900 text-emerald-400 font-mono text-xs sm:text-sm p-4 rounded-xl border border-slate-800 focus:outline-none focus:border-brand-500 leading-relaxed select-text [contain:strict]"
+      class="flex-1 w-full min-h-[420px] bg-dark-900 text-emerald-400 font-mono text-xs sm:text-sm p-4 rounded-xl border border-slate-800 focus:outline-none focus:border-brand-500 leading-[1.7] select-text [contain:strict]"
     ></textarea>
   </div>
 </div>

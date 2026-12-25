@@ -130,7 +130,7 @@
                     ? 'Media loaded — ready to transcribe'
                     : 'تم تحميل الملف — جاهز للتفريغ'}
                 </h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                <p class="text-xs text-slate-500 dark:text-slate-400 leading-[1.7]">
                   {studio.isEnglish
                     ? 'Choose your Arabic dialect & Whisper GGML model in the left rail, then press Start Local Transcription — or import an existing .SRT file.'
                     : 'اختر اللهجة العربية ونموذج Whisper من اللوحة الجانبية ثم اضغط بدء التفريغ المحلي، أو استورد ملف .SRT جاهز.'}

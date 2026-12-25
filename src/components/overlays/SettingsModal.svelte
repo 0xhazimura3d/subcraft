@@ -97,7 +97,7 @@
               value={studio.customPrompt}
               oninput={(e) => studio.setCustomPrompt(e.currentTarget.value)}
               rows="3"
-              class="w-full rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border p-3 text-xs leading-relaxed text-slate-800 dark:text-slate-100 focus:outline-none focus:border-brand-500 select-text"
+              class="w-full rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border p-3 text-xs leading-[1.7] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-brand-500 select-text"
             ></textarea>
           </div>
 

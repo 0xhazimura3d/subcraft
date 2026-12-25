@@ -2,8 +2,12 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Noto Sans Arabic", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", "Noto Sans Arabic", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* CHANGE THIS ONE LINE to A/B Arabic fonts (Vite HMR updates instantly):
+     "Tajawal" | "Cairo" | "IBM Plex Sans Arabic" | "Alexandria" |
+     "Noto Naskh Arabic" | "Amiri" | "Noto Sans Arabic" | "Vazirmatn" */
+  --arabic-font: "Vazirmatn";
+  --font-sans: var(--arabic-font), system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", var(--arabic-font), ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Refined Pro Studio Dark Surface Hierarchy (Linear / Zed / NLE craft) */
   --color-studio-bg: #090b10;
@@ -100,6 +104,23 @@ textarea:focus-visible,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Keep these in @layer base so Tailwind utilities (leading-*, font-*, py-*)
+   continue to win where set explicitly. */
+@layer base {
+  :lang(ar) {
+    line-height: 1.6;
+    letter-spacing: normal;
+  }
+
+  button, input, select, textarea {
+    font: inherit;
+  }
+
+  button, input, select {
+    padding-block: 0.5em;
   }
 }
 

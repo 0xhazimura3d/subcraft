@@ -128,7 +128,7 @@
       <div class="pointer-events-none absolute inset-x-3 bottom-4 flex justify-center">
         <div
           dir="auto"
-          class="px-3 py-1 rounded-md bg-black/82 text-white text-center text-xs sm:text-sm font-bold leading-snug shadow-lg max-w-[92%] whitespace-pre-wrap"
+          class="px-3 py-1.5 rounded-md bg-black/82 text-white text-center text-xs sm:text-sm font-bold leading-[1.7] shadow-lg max-w-[92%] whitespace-pre-wrap"
         >
           {studio.activeCueDisplayText}
         </div>

@@ -1,7 +1,7 @@
 {
   "name": "subcraft",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,6 +15,7 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@fontsource/amiri": "^6.0.0",
     "@fontsource/jetbrains-mono": "^5.2.5",
     "@fontsource/noto-sans-arabic": "^5.3.1",
     "@tanstack/virtual-core": "^3.13.12",

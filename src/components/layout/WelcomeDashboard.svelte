@@ -274,7 +274,7 @@
           <h2 class="text-sm font-bold text-slate-900 dark:text-white">
             {studio.isEnglish ? 'No projects yet' : 'لا توجد مشاريع بعد'}
           </h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          <p class="text-xs text-slate-500 dark:text-slate-400 leading-[1.7]">
             {studio.isEnglish
               ? 'Drop a video, audio, or .SRT file anywhere to create your first project. Projects and saved export locations are tracked automatically.'
               : 'اسحب ملف فيديو أو صوت أو .SRT في أي مكان لإنشاء أول مشروع. يتم حفظ المشاريع ومسارات الملفات المصدّرة تلقائياً.'}
