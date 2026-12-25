@@ -61,6 +61,42 @@ fn default_true() -> bool {
     true
 }
 
+/// whisper.cpp/ggml is compiled for a portable AVX2 baseline (see
+/// `.cargo/config.toml`): SSE4.2/AVX/AVX2/FMA/F16C/BMI2 enabled, AVX-512
+/// disabled. Loading the model on an older CPU would execute unsupported
+/// instructions and crash with SIGILL, so check first and return a clear error.
+#[cfg(target_arch = "x86_64")]
+fn check_cpu_supports_whisper() -> Result<(), String> {
+    let required = [
+        ("SSE4.2", std::arch::is_x86_feature_detected!("sse4.2")),
+        ("AVX", std::arch::is_x86_feature_detected!("avx")),
+        ("AVX2", std::arch::is_x86_feature_detected!("avx2")),
+        ("FMA", std::arch::is_x86_feature_detected!("fma")),
+        ("F16C", std::arch::is_x86_feature_detected!("f16c")),
+        ("BMI2", std::arch::is_x86_feature_detected!("bmi2")),
+    ];
+    let mut missing = Vec::new();
+    for (name, supported) in required {
+        if !supported {
+            missing.push(name);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "معالج هذا الجهاز لا يدعم التعليمات المطلوبة لتشغيل Whisper (المفقود: {}). \
+         يتطلب SubCraft معالج Intel Haswell (2013) أو أحدث أو AMD Excavator (2015) أو أحدث \
+         (AVX2 + FMA + F16C + BMI2 + SSE4.2).",
+        missing.join(", ")
+    ))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn check_cpu_supports_whisper() -> Result<(), String> {
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TranscribeEvent {
@@ -231,6 +267,7 @@ impl WhisperEngine {
         models_dir: &Path,
         logs: &LogStore,
     ) -> Result<Arc<WhisperContext>, String> {
+        check_cpu_supports_whisper()?;
         {
             let mut guard = self.loaded.lock().map_err(|e| e.to_string())?;
             if let Some(existing) = guard.as_mut() {

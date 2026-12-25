@@ -36,6 +36,11 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
+      # whisper-rs-sys' build.rs does not track GGML_* env changes, so clear any
+      # cached (possibly -march=native) ggml artifacts before building.
+      - name: Clean cached whisper-rs-sys release build
+        run: cargo clean -p whisper-rs-sys --release --manifest-path src-tauri/Cargo.toml
+
       - name: Build Windows NSIS installer
         shell: pwsh
         env:
@@ -52,6 +57,29 @@ jobs:
             bun x tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
           } else {
             bun x tauri build --bundles nsis
+          }
+
+      - name: Verify portable ggml build (AVX2 baseline, no AVX-512)
+        shell: pwsh
+        run: |
+          $caches = Get-ChildItem -Path "src-tauri/target/release/build/whisper-rs-sys" -Recurse -Filter "CMakeCache.txt" -ErrorAction SilentlyContinue
+          if (-not $caches) { throw "No whisper-rs-sys CMakeCache.txt found under release build" }
+          # MSVC does not define GGML_FMA/GGML_F16C options; AVX2 implies them.
+          $onOpts = @("GGML_SSE42","GGML_AVX","GGML_AVX2","GGML_BMI2")
+          $offOpts = @("GGML_NATIVE","GGML_AVX512","GGML_AVX512_VBMI","GGML_AVX512_VNNI","GGML_AVX512_BF16")
+          foreach ($cache in $caches) {
+            $lines = Get-Content -Path $cache.FullName
+            foreach ($opt in $onOpts) {
+              if ($lines -notcontains "${opt}:BOOL=ON") {
+                throw "Portable ggml check failed: ${opt} is not ON in $($cache.FullName)"
+              }
+            }
+            foreach ($opt in $offOpts) {
+              if ($lines -notcontains "${opt}:BOOL=OFF") {
+                throw "Portable ggml check failed: ${opt} is not OFF in $($cache.FullName)"
+              }
+            }
+            Write-Host "OK: $($cache.FullName) is an AVX2-baseline build (no AVX-512)"
           }
 
       - name: Upload Windows installer artifact
@@ -109,6 +137,11 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
+      # whisper-rs-sys' build.rs does not track GGML_* env changes, so clear any
+      # cached (possibly -march=native) ggml artifacts before building.
+      - name: Clean cached whisper-rs-sys release build
+        run: cargo clean -p whisper-rs-sys --release --manifest-path src-tauri/Cargo.toml
+
       - name: Build Linux bundles (RPM, DEB, AppImage)
         env:
           NO_STRIP: "true"
@@ -126,6 +159,9 @@ jobs:
           else
             bun x tauri build --bundles rpm,deb,appimage
           fi
+
+      - name: Verify portable ggml build (AVX2 baseline, no AVX-512)
+        run: bash scripts/verify-portable-ggml.sh src-tauri/target/release
 
       - name: Upload Fedora RPM artifact
         uses: actions/upload-artifact@v7

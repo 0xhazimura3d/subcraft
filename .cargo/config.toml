@@ -1,0 +1,40 @@
+# Keep whisper.cpp/ggml builds portable across x86-64 CPUs.
+#
+# whisper-rs-sys forwards `GGML_*` env vars to CMake. By default ggml uses
+# GGML_NATIVE=ON, which compiles the CPU backend with `-march=native`. If the
+# build host has AVX-512 (e.g. GitHub-hosted release runners), GCC emits EVEX /
+# AVX-512 instructions throughout ggml, and the shipped binary crashes with
+# SIGILL (#UD, ILL_ILLOPN) on CPUs without AVX-512 (e.g. Intel Coffee Lake).
+#
+# Fix: disable `-march=native` and AVX-512, and pin the explicit x86-64 AVX2
+# baseline (SSE4.2 + AVX + AVX2 + FMA + F16C + BMI2). This runs on Intel
+# Haswell (2013+) and AMD Excavator (2015+) at full quantized-matmul speed.
+# Setting the ISA options explicitly ON also avoids CMake turning them off via
+# INS_ENB when SOURCE_DATE_EPOCH is defined.
+#
+# On older CPUs the app shows a clear error before loading Whisper instead of
+# crashing with SIGILL (see `check_cpu_supports_whisper` in
+# `src-tauri/src/whisper_engine.rs`).
+#
+# On ARM64 (e.g. macOS Apple Silicon) GGML_NATIVE=OFF leaves the compiler's
+# default armv8-a baseline, so no host-specific features get baked in.
+#
+# Note: whisper-rs-sys' build.rs does not track GGML_* env changes, so after
+# changing this file clear cached ggml artifacts:
+#   cargo clean -p whisper-rs-sys --manifest-path src-tauri/Cargo.toml
+#   cargo clean -p whisper-rs-sys --release --manifest-path src-tauri/Cargo.toml
+#
+# Tip: override locally with `GGML_NATIVE=ON cargo build` for a quick dev
+# build on your own machine (environment variables win over this config).
+[env]
+GGML_NATIVE = "OFF"
+GGML_SSE42 = "ON"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"
+GGML_AVX512 = "OFF"
+GGML_AVX512_VBMI = "OFF"
+GGML_AVX512_VNNI = "OFF"
+GGML_AVX512_BF16 = "OFF"
