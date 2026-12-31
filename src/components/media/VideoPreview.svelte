@@ -4,14 +4,13 @@
 
   let mediaEl: HTMLVideoElement | null = $state(null);
 
-  // Draggable PiP offset
   let pipRight = $state(24);
-  let pipBottom = $state(180);
+  let pipBottom = $state(184);
   let draggingPip = $state(false);
   let dragStartX = 0;
   let dragStartY = 0;
   let origRight = 24;
-  let origBottom = 180;
+  let origBottom = 184;
 
   $effect(() => {
     studio.bindMediaElement(mediaEl);
@@ -45,13 +44,13 @@
 
 <!--
   Single unified HTML5 <video> element for BOTH audio-only and video files so
-  playback, waveform scrubbing, and caption sync stay 100% locked to one clock.
+  playback, waveform scrubbing, and caption sync stay locked to one clock.
 -->
 <div
   class={isPip
-    ? 'fixed z-40 w-[340px] rounded-2xl overflow-hidden shadow-2xl border border-slate-700/80 bg-black flex flex-col [contain:layout_paint]'
+    ? 'studio-modal fixed z-40 w-[352px] rounded-xl overflow-hidden bg-black flex flex-col [contain:layout_paint]'
     : isDocked
-      ? 'shrink-0 border-s border-studio-light-border dark:border-studio-border bg-black/95 flex flex-col [contain:layout_paint]'
+      ? 'shrink-0 border-s border-studio-light-border dark:border-studio-border bg-black flex flex-col [contain:layout_paint]'
       : 'pointer-events-none fixed -left-[9999px] top-0 w-px h-px opacity-0 overflow-hidden'}
   style={isPip
     ? `right: ${pipRight}px; bottom: ${pipBottom}px;`
@@ -66,44 +65,46 @@
       onpointerdown={isPip ? startPipDrag : undefined}
       onpointermove={isPip ? movePipDrag : undefined}
       onpointerup={isPip ? endPipDrag : undefined}
-      class="h-8 px-2.5 bg-studio-chrome/95 border-b border-studio-border flex items-center justify-between text-[11px] text-slate-300 {isPip ? 'cursor-move' : ''}"
+      class="h-10 px-3 bg-studio-chrome border-b border-studio-border flex items-center justify-between text-xs text-ink-secondary {isPip ? 'cursor-move' : ''}"
     >
-      <span class="font-bold truncate">
-        {studio.isEnglish ? 'YouTube Caption Preview' : 'معاينة الترجمة على الفيديو'}
+      <span class="font-medium truncate">
+        {studio.isEnglish ? 'Caption preview' : 'معاينة الترجمة على الفيديو'}
       </span>
       <div class="flex items-center gap-1">
         <button
           type="button"
           onclick={() => (studio.videoPreviewMode = isPip ? 'docked' : 'pip')}
-          class="p-1 rounded hover:bg-studio-elevated text-slate-400 hover:text-white transition"
+          class="h-7 w-7 rounded-md flex items-center justify-center hover:bg-studio-elevated text-ink-muted hover:text-ink transition-colors duration-150"
           title={isPip
             ? studio.isEnglish
               ? 'Dock pane'
               : 'تثبيت اللوحة'
             : studio.isEnglish
               ? 'Pop out PiP'
-              : 'نافذة عائمة PiP'}
+              : 'نافذة عائمة'}
+          aria-label="Toggle picture-in-picture"
         >
           {#if isPip}
-            <Minimize2 class="w-3.5 h-3.5" />
+            <Minimize2 class="w-4 h-4" strokeWidth={1.5} />
           {:else}
-            <PictureInPicture2 class="w-3.5 h-3.5" />
+            <PictureInPicture2 class="w-4 h-4" strokeWidth={1.5} />
           {/if}
         </button>
         <button
           type="button"
           onclick={() => (studio.videoPreviewMode = 'hidden')}
-          class="p-1 rounded hover:bg-studio-elevated text-slate-400 hover:text-white transition"
+          class="h-7 w-7 rounded-md flex items-center justify-center hover:bg-studio-elevated text-ink-muted hover:text-ink transition-colors duration-150"
           title={studio.isEnglish ? 'Hide video' : 'إخفاء الفيديو'}
+          aria-label="Hide video"
         >
-          <X class="w-3.5 h-3.5" />
+          <X class="w-4 h-4" strokeWidth={1.5} />
         </button>
       </div>
     </div>
   {/if}
 
-  <!-- Video Surface + Synchronized YouTube-Style Arabic RTL Caption Overlay -->
-  <div class="relative flex-1 flex items-center justify-center bg-black overflow-hidden min-h-[190px]">
+  <!-- Video Surface + Synchronized Arabic RTL Caption Overlay -->
+  <div class="relative flex-1 flex items-center justify-center bg-black overflow-hidden min-h-[192px]">
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       bind:this={mediaEl}
@@ -128,7 +129,7 @@
       <div class="pointer-events-none absolute inset-x-3 bottom-4 flex justify-center">
         <div
           dir="auto"
-          class="px-3 py-1.5 rounded-md bg-black/82 text-white text-center text-xs sm:text-sm font-bold leading-[1.7] shadow-lg max-w-[92%] whitespace-pre-wrap"
+          class="px-3 py-1.5 rounded-md bg-black/82 text-white text-center text-sm font-medium leading-[1.7] max-w-[92%] whitespace-pre-wrap"
         >
           {studio.activeCueDisplayText}
         </div>
@@ -139,13 +140,13 @@
       <button
         type="button"
         onclick={() => studio.togglePlay()}
-        class="opacity-0 hover:opacity-100 focus:opacity-100 absolute top-2 end-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center transition"
+        class="opacity-0 hover:opacity-100 focus:opacity-100 absolute top-2 end-2 w-8 h-8 rounded-lg bg-black/70 text-white flex items-center justify-center transition-opacity duration-150"
         aria-label="Play or pause video"
       >
         {#if studio.isPlaying}
-          <Pause class="w-4 h-4" />
+          <Pause class="w-4 h-4" strokeWidth={1.5} />
         {:else}
-          <Play class="w-4 h-4 translate-x-0.5" />
+          <Play class="w-4 h-4" strokeWidth={1.5} />
         {/if}
       </button>
     {/if}

@@ -377,12 +377,12 @@ fn spectral_gate(samples: &[f32], strength: f32) -> Vec<f32> {
     // Hann² window sum (1.5 everywhere in pad..pad + n) completes WOLA.
     let n_f = frame as f32;
     let mut result = vec![0f32; n];
-    for i in 0..n {
+    for (i, dst) in result.iter_mut().enumerate() {
         let p = pad + i;
         if wsum[p] > 1e-3 {
-            result[i] = out[p] / (wsum[p] * n_f);
+            *dst = out[p] / (wsum[p] * n_f);
         } else {
-            result[i] = padded[p];
+            *dst = padded[p];
         }
     }
     result
@@ -605,9 +605,9 @@ pub fn measure_band_rms_db(interleaved: &[f32], sample_rate: u32, channels: u16)
         }
         fft.process(&mut buf);
 
-        for k in 1..fft_len / 2 {
+        for (k, bin) in buf.iter().enumerate().take(fft_len / 2).skip(1) {
             let freq = k as f64 * fs / fft_len as f64;
-            let p = (buf[k].norm_sqr() as f64) * 2.0 / (fft_len as f64 * window_power);
+            let p = (bin.norm_sqr() as f64) * 2.0 / (fft_len as f64 * window_power);
             let idx = if freq < 80.0 {
                 0
             } else if freq < 160.0 {
@@ -811,7 +811,7 @@ pub fn enhance_in_place(
         return Err(format!("معدل عينة غير مدعوم: {sample_rate}"));
     }
     let ch = channels.max(1) as usize;
-    if interleaved.len() % ch != 0 {
+    if !interleaved.len().is_multiple_of(ch) {
         return Err("عدد العينات غير قابل للقسمة على عدد القنوات".into());
     }
 

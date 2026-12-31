@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@fontsource/amiri": "^6.0.0",
+    "@fontsource/ibm-plex-sans": "^6.0.2",
+    "@fontsource/ibm-plex-sans-arabic": "^6.0.1",
     "@fontsource/jetbrains-mono": "^5.2.5",
     "@fontsource/noto-sans-arabic": "^5.3.1",
     "@tanstack/virtual-core": "^3.13.12",

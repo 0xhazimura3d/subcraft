@@ -15,6 +15,7 @@
   import { studio } from '../../lib/studio.svelte';
   import { pickMediaFiles, revealInFileManager } from '../../lib/tauri';
   import type { EnhanceParams, EnhanceStyle } from '../../lib/types';
+  import RangeSlider from '../ui/RangeSlider.svelte';
 
   interface DspPreset {
     id: string;
@@ -26,7 +27,7 @@
   const presets: DspPreset[] = [
     {
       id: 'speech',
-      en: 'Clean Speech',
+      en: 'Clean speech',
       ar: 'كلام نقي',
       params: {
         hpfHz: 80,
@@ -39,7 +40,7 @@
     },
     {
       id: 'podcast',
-      en: 'Podcast Studio',
+      en: 'Podcast studio',
       ar: 'بودكاست',
       params: {
         hpfHz: 85,
@@ -52,7 +53,7 @@
     },
     {
       id: 'noisy',
-      en: 'Noisy Room',
+      en: 'Noisy room',
       ar: 'ضوضاء عالية',
       params: {
         hpfHz: 100,
@@ -65,7 +66,7 @@
     },
     {
       id: 'warm',
-      en: 'Warm Voice',
+      en: 'Warm voice',
       ar: 'صوت دافئ',
       params: {
         hpfHz: 70,
@@ -81,7 +82,7 @@
   const styles: Array<{ id: EnhanceStyle; en: string; ar: string }> = [
     { id: 'warm', en: 'Warm', ar: 'دافئ' },
     { id: 'balanced', en: 'Balanced', ar: 'متوازن' },
-    { id: 'crisp', en: 'Crisp', ar: 'واضح وحاد' },
+    { id: 'crisp', en: 'Crisp', ar: 'واضح' },
   ];
 
   function isPresetActive(p: DspPreset): boolean {
@@ -114,27 +115,27 @@
 </script>
 
 {#if studio.showAudioEnhanceModal}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
     <div
       use:clickOutside={() => {
         if (!studio.isExportingEnhancedAudio) studio.showAudioEnhanceModal = false;
       }}
-      class="bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border-strong rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl flex flex-col"
+      class="studio-modal rounded-2xl max-w-xl w-full overflow-hidden flex flex-col"
     >
       <!-- Header -->
-      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-studio-border flex items-center justify-between gap-3">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-8 h-8 rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <AudioWaveform class="w-4 h-4" />
+      <div class="px-5 py-4 border-b border-studio-light-border dark:border-studio-border flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-8 h-8 rounded-lg bg-support/12 dark:bg-support-dark/12 border border-support/25 dark:border-support-dark/25 text-support dark:text-support-dark flex items-center justify-center shrink-0">
+            <AudioWaveform class="w-4 h-4" strokeWidth={1.5} />
           </div>
           <div class="min-w-0">
-            <h2 class="font-bold text-sm text-slate-900 dark:text-white truncate">
-              {studio.isEnglish ? 'Audio Enhancement (DSP)' : 'تحسين الصوت (DSP)'}
+            <h2 class="font-medium text-sm text-ink-light dark:text-ink truncate">
+              {studio.isEnglish ? 'Audio enhancement (DSP)' : 'تحسين الصوت (DSP)'}
             </h2>
-            <p class="text-[11px] text-slate-400 truncate">
+            <p class="text-xs text-ink-light-muted dark:text-ink-muted truncate">
               {studio.isEnglish
-                ? 'Offline high-pass, adaptive EQ, spectral denoise, compression & LUFS loudness'
-                : 'ترشيح ترددات، موازن تكيّفي، تنقية ضوضاء، ضغط ديناميكي وموازنة LUFS محلياً'}
+                ? 'High-pass, adaptive EQ, spectral denoise, compressor, and LUFS loudness'
+                : 'ترشيح ترددات، معادل تكيّفي، تنقية ضوضاء، ضغط ديناميكي وموازنة LUFS'}
             </p>
           </div>
         </div>
@@ -142,43 +143,43 @@
           type="button"
           disabled={studio.isExportingEnhancedAudio}
           onclick={() => (studio.showAudioEnhanceModal = false)}
-          class="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition"
+          class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink hover:bg-studio-light-panel dark:hover:bg-studio-elevated disabled:opacity-40 transition-colors duration-150"
           aria-label="Close audio enhancement"
         >
-          <X class="w-4 h-4" />
+          <X class="w-4 h-4" strokeWidth={1.5} />
         </button>
       </div>
 
       <!-- Body -->
-      <div class="p-5 space-y-4 max-h-[72vh] overflow-y-auto text-xs">
+      <div class="p-5 space-y-5 max-h-[72vh] overflow-y-auto text-[13px]">
         <!-- Pre-Transcription Toggle Card -->
-        <label class="flex items-start justify-between gap-3 p-3.5 rounded-xl border transition cursor-pointer {studio.enhanceBeforeTranscribe
-          ? 'bg-emerald-500/8 border-emerald-500/35'
-          : 'bg-slate-50 dark:bg-studio-bg border-slate-200 dark:border-studio-border hover:border-slate-300 dark:hover:border-studio-border-strong'}">
-          <div class="flex items-start gap-2.5">
+        <label class="flex items-start justify-between gap-3 p-4 rounded-xl border transition-colors duration-150 cursor-pointer {studio.enhanceBeforeTranscribe
+          ? 'border-support/45 dark:border-support-dark/45 bg-support/10 dark:bg-support-dark/10'
+          : 'bg-studio-light-bg dark:bg-studio-bg border-studio-light-border dark:border-studio-border hover:border-studio-light-border-strong dark:hover:border-studio-border-strong'}">
+          <div class="flex items-start gap-3">
             <input
               type="checkbox"
               checked={studio.enhanceBeforeTranscribe}
               onchange={(e) => studio.setEnhanceBeforeTranscribe(e.currentTarget.checked)}
-              class="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500"
+              class="mt-1 rounded"
             />
-            <div>
-              <div class="font-bold text-slate-800 dark:text-slate-100">
+            <div class="space-y-0.5">
+              <div class="font-medium text-ink-light dark:text-ink">
                 {studio.isEnglish
-                  ? 'Apply automatically before Whisper transcription & batch queue'
+                  ? 'Apply automatically before Whisper transcription and batch queue'
                   : 'تطبيق التحسين تلقائياً قبل التفريغ وقائمة الدفعة'}
               </div>
-              <div class="text-[11px] text-slate-400 mt-0.5">
+              <div class="text-xs text-ink-light-muted dark:text-ink-muted leading-[1.6]">
                 {studio.isEnglish
-                  ? 'Runs in memory on decoded audio before speech recognition without modifying your source file.'
-                  : 'يعمل في الذاكرة على الصوت قبل التفريغ لتحسين دقة Whisper دون تعديل الملف الأصلي.'}
+                  ? 'Runs in memory on decoded audio without modifying the source file'
+                  : 'يعمل في الذاكرة على الصوت قبل التفريغ دون تعديل الملف الأصلي'}
               </div>
             </div>
           </div>
           <span
-            class="shrink-0 px-2 py-0.5 rounded-md font-mono text-[10px] font-bold {studio.enhanceBeforeTranscribe
-              ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
-              : 'bg-slate-200/80 dark:bg-studio-elevated text-slate-500 dark:text-slate-400'}"
+            class="shrink-0 font-mono text-xs font-medium {studio.enhanceBeforeTranscribe
+              ? 'text-support dark:text-support-dark'
+              : 'text-ink-light-muted dark:text-ink-muted'}"
           >
             {studio.enhanceBeforeTranscribe
               ? studio.isEnglish
@@ -191,18 +192,18 @@
         </label>
 
         <!-- Quick Presets -->
-        <div class="space-y-1.5">
-          <span class="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-            {studio.isEnglish ? 'Quick Presets' : 'إعدادات جاهزة'}
+        <div class="space-y-2">
+          <span class="block text-[13px] font-medium text-ink-light-secondary dark:text-ink-secondary">
+            {studio.isEnglish ? 'Presets' : 'إعدادات جاهزة'}
           </span>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {#each presets as p (p.id)}
               <button
                 type="button"
                 onclick={() => studio.updateEnhanceParams({ ...p.params })}
-                class="py-1.5 px-2.5 rounded-lg text-xs font-bold border transition {isPresetActive(p)
-                  ? 'bg-brand-600 border-brand-600 text-white shadow-xs'
-                  : 'bg-slate-50 dark:bg-studio-bg border-slate-200 dark:border-studio-border text-slate-700 dark:text-slate-200 hover:border-brand-500/50'}"
+                class="h-8 px-3 rounded-lg text-xs font-medium border transition-colors duration-150 {isPresetActive(p)
+                  ? 'studio-active-surface border-brand-600/50 dark:border-brand-500/50 text-ink-light dark:text-ink'
+                  : 'bg-studio-light-bg dark:bg-studio-bg border-studio-light-border dark:border-studio-border text-ink-light-secondary dark:text-ink-secondary hover:text-ink-light dark:hover:text-ink'}"
               >
                 {studio.isEnglish ? p.en : p.ar}
               </button>
@@ -211,127 +212,116 @@
         </div>
 
         <!-- DSP Sliders -->
-        <div class="rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border p-3.5 space-y-3.5">
-          <!-- High-pass Filter -->
-          <div>
-            <div class="flex items-center justify-between mb-1">
-              <label for="dsp-hpf" class="font-bold text-slate-700 dark:text-slate-200">
-                {studio.isEnglish ? 'High-Pass Filter (Rumble Cut)' : 'مرشح الترددات المنخفضة (HPF)'}
+        <div class="rounded-xl bg-studio-light-bg dark:bg-studio-bg border border-studio-light-border dark:border-studio-border p-4 space-y-4">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label for="dsp-hpf" class="font-medium text-ink-light dark:text-ink">
+                {studio.isEnglish ? 'High-pass filter' : 'مرشح الترددات المنخفضة'}
               </label>
-              <span dir="ltr" class="font-mono font-bold text-brand-500">
+              <bdi dir="ltr" class="font-mono text-xs tabular-nums font-medium text-brand-700 dark:text-brand-400">
                 {Math.round(studio.enhanceParams.hpfHz)} Hz
-              </span>
+              </bdi>
             </div>
-            <input
+            <RangeSlider
               id="dsp-hpf"
-              type="range"
-              min="20"
-              max="200"
-              step="5"
+              min={20}
+              max={200}
+              step={5}
               value={studio.enhanceParams.hpfHz}
-              oninput={(e) => studio.updateEnhanceParams({ hpfHz: Number(e.currentTarget.value) })}
-              class="w-full accent-brand-500 cursor-pointer"
+              oninput={(v) => studio.updateEnhanceParams({ hpfHz: v })}
             />
-            <p class="text-[11px] text-slate-400 mt-0.5">
+            <p class="text-xs text-ink-light-muted dark:text-ink-muted">
               {studio.isEnglish
-                ? 'Removes AC hum, wind rumble, and desk thumps (60–110 Hz typical for voice).'
-                : 'يزيل طنين المكيف والاهتزازات المنخفضة (عادةً 60–110 Hz للصوت البشري).'}
+                ? 'Cuts rumble, wind, and desk thumps (60–110 Hz typical for speech)'
+                : 'يزيل طنين المكيف والاهتزازات المنخفضة (60–110 Hz عادةً للصوت البشري)'}
             </p>
           </div>
 
-          <!-- Spectral Denoise -->
-          <div class="pt-2.5 border-t border-slate-200/70 dark:border-studio-border">
-            <div class="flex items-center justify-between mb-1">
-              <label for="dsp-denoise" class="font-bold text-slate-700 dark:text-slate-200">
-                {studio.isEnglish ? 'Spectral Noise Reduction' : 'تنقية الضوضاء الطيفية'}
+          <div class="pt-3 border-t border-studio-light-border dark:border-studio-border space-y-2">
+            <div class="flex items-center justify-between">
+              <label for="dsp-denoise" class="font-medium text-ink-light dark:text-ink">
+                {studio.isEnglish ? 'Spectral noise reduction' : 'تنقية الضوضاء الطيفية'}
               </label>
-              <span dir="ltr" class="font-mono font-bold text-brand-500">
+              <bdi dir="ltr" class="font-mono text-xs tabular-nums font-medium text-brand-700 dark:text-brand-400">
                 {Math.round(studio.enhanceParams.denoiseStrength * 100)}%
-              </span>
+              </bdi>
             </div>
-            <input
+            <RangeSlider
               id="dsp-denoise"
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
+              min={0}
+              max={1}
+              step={0.05}
               value={studio.enhanceParams.denoiseStrength}
-              oninput={(e) =>
-                studio.updateEnhanceParams({ denoiseStrength: Number(e.currentTarget.value) })}
-              class="w-full accent-brand-500 cursor-pointer"
+              oninput={(v) => studio.updateEnhanceParams({ denoiseStrength: v })}
             />
-            <p class="text-[11px] text-slate-400 mt-0.5">
+            <p class="text-xs text-ink-light-muted dark:text-ink-muted">
               {studio.isEnglish
-                ? 'Reduces steady background hiss, fan noise, and room hum (0% disables).'
-                : 'يقلل الضوضاء المستمرة كالمروحة وهسهسة الغرفة (0% لتعطيله).'}
+                ? 'Reduces steady room hiss and fan hum (0% disables)'
+                : 'يقلل الضوضاء المستمرة كالمروحة وهسهسة الغرفة (0% للتعطيل)'}
             </p>
           </div>
 
-          <!-- Target Loudness -->
-          <div class="pt-2.5 border-t border-slate-200/70 dark:border-studio-border">
-            <div class="flex items-center justify-between mb-1">
-              <label for="dsp-lufs" class="font-bold text-slate-700 dark:text-slate-200">
-                {studio.isEnglish ? 'Target Loudness (ITU-R BS.1770-4)' : 'مستوى الصوت المستهدف (LUFS)'}
+          <div class="pt-3 border-t border-studio-light-border dark:border-studio-border space-y-2">
+            <div class="flex items-center justify-between">
+              <label for="dsp-lufs" class="font-medium text-ink-light dark:text-ink">
+                {studio.isEnglish ? 'Target loudness' : 'مستوى الصوت المستهدف'}
               </label>
-              <span dir="ltr" class="font-mono font-bold text-brand-500">
+              <bdi dir="ltr" class="font-mono text-xs tabular-nums font-medium text-brand-700 dark:text-brand-400">
                 {studio.enhanceParams.targetLufs.toFixed(1)} LUFS
-              </span>
+              </bdi>
             </div>
-            <input
+            <RangeSlider
               id="dsp-lufs"
-              type="range"
-              min="-24"
-              max="-12"
-              step="0.5"
+              min={-24}
+              max={-12}
+              step={0.5}
               value={studio.enhanceParams.targetLufs}
-              oninput={(e) =>
-                studio.updateEnhanceParams({ targetLufs: Number(e.currentTarget.value) })}
-              class="w-full accent-brand-500 cursor-pointer"
+              oninput={(v) => studio.updateEnhanceParams({ targetLufs: v })}
             />
-            <p class="text-[11px] text-slate-400 mt-0.5">
+            <p class="text-xs text-ink-light-muted dark:text-ink-muted">
               {studio.isEnglish
-                ? 'Podcast & YouTube speech standard is -16 LUFS with a -1 dBFS peak limiter.'
-                : 'المعيار الموصى به للبودكاست ويوتيوب هو -16 LUFS مع محدّد قمم -1 dBFS.'}
+                ? 'Podcast and YouTube standard is -16 LUFS with a -1 dBFS peak limiter'
+                : 'المعيار الموصى به للبودكاست ويوتيوب هو -16 LUFS مع محدّد قمم -1 dBFS'}
             </p>
           </div>
         </div>
 
         <!-- Compressor & Adaptive EQ Toggles -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <label class="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border cursor-pointer">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="flex items-start gap-3 p-3 rounded-xl bg-studio-light-bg dark:bg-studio-bg border border-studio-light-border dark:border-studio-border cursor-pointer">
             <input
               type="checkbox"
               checked={studio.enhanceParams.compressor}
               onchange={(e) => studio.updateEnhanceParams({ compressor: e.currentTarget.checked })}
-              class="mt-0.5 rounded text-brand-600"
+              class="mt-1 rounded"
             />
-            <div>
-              <div class="font-bold text-slate-800 dark:text-slate-100">
-                {studio.isEnglish ? 'Voice Compressor' : 'ضاغط الصوت الديناميكي'}
+            <div class="space-y-0.5">
+              <div class="font-medium text-ink-light dark:text-ink">
+                {studio.isEnglish ? 'Voice compressor' : 'ضاغط الصوت'}
               </div>
-              <div class="text-[11px] text-slate-400 mt-0.5">
+              <div class="text-xs text-ink-light-muted dark:text-ink-muted">
                 {studio.isEnglish
-                  ? 'Evens out quiet and loud speech passages (2.5:1).'
-                  : 'يوازن المقاطع الهادئة والمرتفعة لصوت متجانس.'}
+                  ? 'Evens quiet and loud speech passages (2.5:1)'
+                  : 'يوازن المقاطع الهادئة والمرتفعة'}
               </div>
             </div>
           </label>
 
-          <label class="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-studio-bg border border-slate-200 dark:border-studio-border cursor-pointer">
+          <label class="flex items-start gap-3 p-3 rounded-xl bg-studio-light-bg dark:bg-studio-bg border border-studio-light-border dark:border-studio-border cursor-pointer">
             <input
               type="checkbox"
               checked={studio.enhanceParams.adaptiveEq}
               onchange={(e) => studio.updateEnhanceParams({ adaptiveEq: e.currentTarget.checked })}
-              class="mt-0.5 rounded text-brand-600"
+              class="mt-1 rounded"
             />
-            <div>
-              <div class="font-bold text-slate-800 dark:text-slate-100">
-                {studio.isEnglish ? 'Adaptive 7-Band EQ' : 'معادل تكيّفي (7 نطاقات)'}
+            <div class="space-y-0.5">
+              <div class="font-medium text-ink-light dark:text-ink">
+                {studio.isEnglish ? 'Adaptive 7-band EQ' : 'معادل تكيّفي (7 نطاقات)'}
               </div>
-              <div class="text-[11px] text-slate-400 mt-0.5">
+              <div class="text-xs text-ink-light-muted dark:text-ink-muted">
                 {studio.isEnglish
-                  ? 'Auto-cuts muddiness (250 Hz) and lifts vocal clarity.'
-                  : 'يخفف الكتمان تلقائياً ويعزز وضوح ونقاء الصوت.'}
+                  ? 'Cuts 250 Hz mud and lifts vocal clarity'
+                  : 'يخفف الكتمان ويعزز وضوح الصوت'}
               </div>
             </div>
           </label>
@@ -339,18 +329,18 @@
 
         <!-- Adaptive EQ Tonal Style -->
         {#if studio.enhanceParams.adaptiveEq}
-          <div class="space-y-1.5">
-            <span class="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-              {studio.isEnglish ? 'Adaptive EQ Tonal Target' : 'الطابع الصوتي للمعادل التكيّفي'}
+          <div class="space-y-2">
+            <span class="block text-[13px] font-medium text-ink-light-secondary dark:text-ink-secondary">
+              {studio.isEnglish ? 'Tonal target' : 'الطابع الصوتي'}
             </span>
-            <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-studio-bg border border-slate-200 dark:border-studio-border">
+            <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-studio-light-panel dark:bg-studio-bg border border-studio-light-border dark:border-studio-border">
               {#each styles as s (s.id)}
                 <button
                   type="button"
                   onclick={() => studio.updateEnhanceParams({ style: s.id })}
-                  class="py-1.5 rounded-lg text-xs font-bold transition {studio.enhanceParams.style === s.id
-                    ? 'bg-white dark:bg-studio-elevated text-brand-600 dark:text-brand-400 shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"
+                  class="h-8 rounded-lg text-xs font-medium transition-colors duration-150 {studio.enhanceParams.style === s.id
+                    ? 'studio-active-surface text-ink-light dark:text-ink'
+                    : 'text-ink-light-secondary dark:text-ink-secondary hover:text-ink-light dark:hover:text-ink'}"
                 >
                   {studio.isEnglish ? s.en : s.ar}
                 </button>
@@ -359,29 +349,25 @@
           </div>
         {/if}
 
-        <!-- Standalone Enhanced WAV Export Section -->
-        <div class="rounded-xl border border-slate-200 dark:border-studio-border bg-slate-50/80 dark:bg-studio-bg p-3.5 space-y-3">
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <div class="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                <FileAudio class="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>
-                  {studio.isEnglish ? 'Standalone Enhanced Audio Export' : 'تصدير ملف صوتي محسّن (WAV)'}
-                </span>
-              </div>
-              <p class="text-[11px] text-slate-400 mt-0.5 truncate" dir="auto">
-                {#if studio.mediaPath}
-                  {studio.isEnglish ? 'Active media:' : 'الملف الحالي:'}
-                  <span class="font-semibold text-slate-600 dark:text-slate-300">
-                    {studio.probedInfo?.filename || basenameOf(studio.mediaPath)}
-                  </span>
-                {:else}
-                  {studio.isEnglish
-                    ? 'No active media loaded — choose any audio or video file to enhance.'
-                    : 'لا يوجد ملف مفتوح حالياً — اختر أي ملف صوت أو فيديو لتحسينه.'}
-                {/if}
-              </p>
+        <!-- Standalone Enhanced WAV Export -->
+        <div class="rounded-xl border border-studio-light-border dark:border-studio-border bg-studio-light-bg dark:bg-studio-bg p-4 space-y-3">
+          <div class="min-w-0 space-y-0.5">
+            <div class="font-medium text-ink-light dark:text-ink flex items-center gap-2">
+              <FileAudio class="w-4 h-4 text-ink-light-muted dark:text-ink-muted shrink-0" strokeWidth={1.5} />
+              <span>{studio.isEnglish ? 'Enhanced WAV export' : 'تصدير ملف صوتي محسّن (WAV)'}</span>
             </div>
+            <p class="text-xs text-ink-light-muted dark:text-ink-muted truncate">
+              {#if studio.mediaPath}
+                {studio.isEnglish ? 'Active media:' : 'الملف الحالي:'}
+                <bdi class="font-medium text-ink-light-secondary dark:text-ink-secondary">
+                  {studio.probedInfo?.filename || basenameOf(studio.mediaPath)}
+                </bdi>
+              {:else}
+                {studio.isEnglish
+                  ? 'No active media loaded — choose any audio or video file to enhance'
+                  : 'لا يوجد ملف مفتوح حالياً — اختر أي ملف صوت أو فيديو لتحسينه'}
+              {/if}
+            </p>
           </div>
 
           <div class="flex items-center gap-2">
@@ -389,21 +375,21 @@
               type="button"
               disabled={studio.isExportingEnhancedAudio}
               onclick={() => void studio.exportEnhancedAudioFile()}
-              class="flex-1 py-2 px-3 rounded-xl font-bold text-xs text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 flex items-center justify-center gap-2 transition"
+              class="btn-primary flex-1 h-9 px-4 rounded-lg font-medium text-[13px] disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {#if studio.isExportingEnhancedAudio}
-                <Loader2 class="w-4 h-4 animate-spin shrink-0" />
-                <span>{studio.isEnglish ? 'Enhancing & Writing WAV...' : 'جاري المعالجة وحفظ WAV...'}</span>
+                <Loader2 class="w-4 h-4 animate-spin shrink-0" strokeWidth={1.5} />
+                <span>{studio.isEnglish ? 'Processing WAV' : 'جاري المعالجة والحفظ'}</span>
               {:else}
-                <Download class="w-4 h-4 shrink-0" />
+                <Download class="w-4 h-4 shrink-0" strokeWidth={1.5} />
                 <span>
                   {studio.mediaPath
                     ? studio.isEnglish
-                      ? 'Export Enhanced WAV...'
-                      : 'تصدير الصوت المحسّن (WAV)...'
+                      ? 'Export enhanced WAV'
+                      : 'تصدير الصوت المحسّن (WAV)'
                     : studio.isEnglish
-                      ? 'Pick File & Export Enhanced WAV...'
-                      : 'اختيار ملف وتصدير WAV محسّن...'}
+                      ? 'Pick file and export WAV'
+                      : 'اختيار ملف وتصدير WAV'}
                 </span>
               {/if}
             </button>
@@ -413,51 +399,51 @@
                 type="button"
                 disabled={studio.isExportingEnhancedAudio}
                 onclick={() => void pickAndExportOtherFile()}
-                class="py-2 px-3 rounded-xl font-bold text-xs bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border-strong text-slate-700 dark:text-slate-200 hover:border-brand-500/60 disabled:opacity-40 flex items-center gap-1.5 transition shrink-0"
+                class="btn-secondary h-9 px-3 rounded-lg font-medium text-xs disabled:opacity-40 flex items-center gap-2 shrink-0"
               >
-                <FolderOpen class="w-3.5 h-3.5" />
-                <span>{studio.isEnglish ? 'Other File' : 'ملف آخر'}</span>
+                <FolderOpen class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+                <span>{studio.isEnglish ? 'Other file' : 'ملف آخر'}</span>
               </button>
             {/if}
           </div>
 
           {#if studio.enhanceExportError}
-            <div class="rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-[11px] text-red-500 font-medium break-words">
+            <div class="rounded-lg bg-err/10 dark:bg-err-dark/12 border border-err/30 dark:border-err-dark/30 px-3 py-2 text-xs text-err dark:text-err-dark break-words">
               {studio.enhanceExportError}
             </div>
           {/if}
 
           {#if studio.lastEnhanceResult}
             {@const r = studio.lastEnhanceResult}
-            <div class="rounded-xl bg-white dark:bg-studio-panel border border-emerald-500/30 p-3 space-y-2">
+            <div class="rounded-xl bg-studio-light-chrome dark:bg-studio-panel border border-studio-light-border-strong dark:border-studio-border-strong p-3 space-y-3">
               <div class="flex items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <CheckCircle2 class="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span class="font-bold text-slate-800 dark:text-slate-100 truncate" dir="auto" title={r.outputPath}>
-                    {basenameOf(r.outputPath)}
+                <div class="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 class="w-4 h-4 text-ok dark:text-ok-dark shrink-0" strokeWidth={1.5} />
+                  <span class="font-medium text-ink-light dark:text-ink truncate" title={r.outputPath}>
+                    <bdi>{basenameOf(r.outputPath)}</bdi>
                   </span>
                 </div>
-                <span dir="ltr" class="font-mono text-[10px] text-slate-400 shrink-0">
+                <bdi dir="ltr" class="font-mono text-xs tabular-nums text-ink-light-muted dark:text-ink-muted shrink-0">
                   {r.elapsedMs} ms
-                </span>
+                </bdi>
               </div>
 
-              <div dir="ltr" class="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
-                <div class="rounded-lg bg-slate-50 dark:bg-studio-bg px-2 py-1.5 border border-slate-200/70 dark:border-studio-border">
-                  <div class="text-[9px] text-slate-400 uppercase">Loudness</div>
-                  <div class="font-bold text-emerald-600 dark:text-emerald-400">
+              <div dir="ltr" class="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+                <div class="rounded-lg bg-studio-light-bg dark:bg-studio-bg px-3 py-2 border border-studio-light-border dark:border-studio-border">
+                  <div class="text-xs font-sans text-ink-light-muted dark:text-ink-muted">Loudness</div>
+                  <div class="font-medium text-brand-700 dark:text-brand-400 mt-0.5">
                     {r.inputLufs.toFixed(1)} → {r.outputLufs.toFixed(1)}
                   </div>
                 </div>
-                <div class="rounded-lg bg-slate-50 dark:bg-studio-bg px-2 py-1.5 border border-slate-200/70 dark:border-studio-border">
-                  <div class="text-[9px] text-slate-400 uppercase">Peak</div>
-                  <div class="font-bold text-slate-800 dark:text-slate-100">
+                <div class="rounded-lg bg-studio-light-bg dark:bg-studio-bg px-3 py-2 border border-studio-light-border dark:border-studio-border">
+                  <div class="text-xs font-sans text-ink-light-muted dark:text-ink-muted">Peak</div>
+                  <div class="font-medium text-ink-light dark:text-ink mt-0.5">
                     {r.peakDb.toFixed(1)} dBFS
                   </div>
                 </div>
-                <div class="rounded-lg bg-slate-50 dark:bg-studio-bg px-2 py-1.5 border border-slate-200/70 dark:border-studio-border">
-                  <div class="text-[9px] text-slate-400 uppercase">Format</div>
-                  <div class="font-bold text-slate-800 dark:text-slate-100">
+                <div class="rounded-lg bg-studio-light-bg dark:bg-studio-bg px-3 py-2 border border-studio-light-border dark:border-studio-border">
+                  <div class="text-xs font-sans text-ink-light-muted dark:text-ink-muted">Format</div>
+                  <div class="font-medium text-ink-light dark:text-ink mt-0.5">
                     {(r.sampleRate / 1000).toFixed(1)}k · {r.channels}ch · {formatPlayerTime(r.durationSecs)}
                   </div>
                 </div>
@@ -465,46 +451,34 @@
 
               {#if r.adaptiveEqPlan}
                 {@const eq = r.adaptiveEqPlan}
-                <div dir="ltr" class="flex flex-wrap gap-1 text-[10px] font-mono">
-                  <span class="px-1.5 py-0.5 rounded bg-brand-500/12 text-brand-600 dark:text-brand-400 font-bold">
-                    HPF {Math.round(eq.hpfHz)}Hz
-                  </span>
+                <div dir="ltr" class="flex flex-wrap gap-2 text-xs font-mono tabular-nums text-ink-light-secondary dark:text-ink-secondary">
+                  <span class="studio-kbd">HPF {Math.round(eq.hpfHz)} Hz</span>
                   {#if eq.lowCutDb < -0.2}
-                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-studio-elevated text-slate-600 dark:text-slate-300">
-                      Low {fmtDb(eq.lowCutDb)}
-                    </span>
+                    <span class="studio-kbd">Low {fmtDb(eq.lowCutDb)}</span>
                   {/if}
                   {#if eq.mudCutDb < -0.2}
-                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-studio-elevated text-slate-600 dark:text-slate-300">
-                      Mud {fmtDb(eq.mudCutDb)}
-                    </span>
+                    <span class="studio-kbd">Mud {fmtDb(eq.mudCutDb)}</span>
                   {/if}
                   {#if eq.upperMidBoostDb > 0.2}
-                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-studio-elevated text-slate-600 dark:text-slate-300">
-                      Mid {fmtDb(eq.upperMidBoostDb)}
-                    </span>
+                    <span class="studio-kbd">Mid {fmtDb(eq.upperMidBoostDb)}</span>
                   {/if}
                   {#if eq.presenceBoostDb > 0.2}
-                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-studio-elevated text-slate-600 dark:text-slate-300">
-                      Pres {fmtDb(eq.presenceBoostDb)}
-                    </span>
+                    <span class="studio-kbd">Pres {fmtDb(eq.presenceBoostDb)}</span>
                   {/if}
                   {#if eq.airBoostDb > 0.2}
-                    <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-studio-elevated text-slate-600 dark:text-slate-300">
-                      Air {fmtDb(eq.airBoostDb)}
-                    </span>
+                    <span class="studio-kbd">Air {fmtDb(eq.airBoostDb)}</span>
                   {/if}
                 </div>
               {/if}
 
-              <div class="flex items-center gap-2 pt-0.5">
+              <div class="flex items-center gap-2">
                 <button
                   type="button"
                   onclick={() => void revealInFileManager(r.outputPath)}
-                  class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 dark:bg-studio-elevated hover:bg-slate-200 dark:hover:bg-dark-700 text-slate-700 dark:text-slate-200 flex items-center gap-1 transition"
+                  class="btn-secondary h-8 px-3 rounded-lg text-xs font-medium flex items-center gap-1.5"
                 >
-                  <ExternalLink class="w-3 h-3" />
-                  <span>{studio.isEnglish ? 'Reveal in Folder' : 'فتح المجلد'}</span>
+                  <ExternalLink class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+                  <span>{studio.isEnglish ? 'Reveal in folder' : 'فتح المجلد'}</span>
                 </button>
                 <button
                   type="button"
@@ -512,10 +486,10 @@
                     studio.showAudioEnhanceModal = false;
                     void studio.openMediaPath(r.outputPath);
                   }}
-                  class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-brand-500/12 hover:bg-brand-500/20 text-brand-600 dark:text-brand-400 flex items-center gap-1 transition"
+                  class="btn-secondary h-8 px-3 rounded-lg text-xs font-medium flex items-center gap-1.5"
                 >
-                  <FileAudio class="w-3 h-3" />
-                  <span>{studio.isEnglish ? 'Open in Studio' : 'فتح في الاستوديو'}</span>
+                  <FileAudio class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+                  <span>{studio.isEnglish ? 'Open in studio' : 'فتح في الاستوديو'}</span>
                 </button>
               </div>
             </div>
@@ -524,20 +498,20 @@
       </div>
 
       <!-- Footer -->
-      <div class="px-5 py-3 border-t border-slate-200 dark:border-studio-border bg-slate-50/60 dark:bg-studio-bg/60 flex items-center justify-between text-xs">
+      <div class="px-5 py-3 border-t border-studio-light-border dark:border-studio-border bg-studio-light-bg dark:bg-studio-bg flex items-center justify-between text-[13px]">
         <button
           type="button"
           onclick={() => studio.resetEnhanceParams()}
-          class="px-3 py-1.5 rounded-lg font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-studio-elevated flex items-center gap-1.5 transition"
+          class="h-8 px-3 rounded-lg font-medium text-ink-light-secondary dark:text-ink-secondary hover:text-ink-light dark:hover:text-ink hover:bg-studio-light-panel dark:hover:bg-studio-elevated flex items-center gap-2 transition-colors duration-150"
         >
-          <RotateCcw class="w-3.5 h-3.5" />
-          <span>{studio.isEnglish ? 'Reset DSP Defaults' : 'إعادة ضبط المعالجة'}</span>
+          <RotateCcw class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+          <span>{studio.isEnglish ? 'Reset defaults' : 'استعادة الافتراضي'}</span>
         </button>
         <button
           type="button"
           disabled={studio.isExportingEnhancedAudio}
           onclick={() => (studio.showAudioEnhanceModal = false)}
-          class="px-4 py-1.5 rounded-xl font-bold bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white transition"
+          class="btn-primary h-8 px-4 rounded-lg font-medium disabled:opacity-40"
         >
           {studio.isEnglish ? 'Done' : 'تم'}
         </button>

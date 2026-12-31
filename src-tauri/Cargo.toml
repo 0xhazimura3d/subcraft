@@ -25,6 +25,12 @@ symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "
 rusqlite = { version = "0.32", features = ["bundled"] }
 rustfft = "6"
 hound = "3.5"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "half"] }
+half = "2"
+unicode-normalization = "0.1"
 
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "sync", "time", "macros", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }

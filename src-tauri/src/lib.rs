@@ -8,6 +8,14 @@ pub mod media;
 pub mod media_server;
 pub mod models;
 pub mod srt;
+pub mod tts;
+pub mod tts_chatterbox;
+pub mod tts_kokoro;
+pub mod tts_neutts;
+pub mod tts_orpheus;
+pub mod tts_pocket;
+pub mod tts_qwen3;
+pub mod tts_supertonic;
 pub mod whisper_engine;
 
 use crate::batch::BatchRunner;
@@ -16,6 +24,14 @@ use crate::db::Database;
 use crate::logs::LogStore;
 use crate::media_server::MediaServer;
 use crate::models::DownloadManager;
+use crate::tts::{cleanup_stale_previews, TtsDownloadManager};
+use crate::tts_chatterbox::ChatterboxEngine;
+use crate::tts_kokoro::KokoroEngine;
+use crate::tts_neutts::NeuTtsEngine;
+use crate::tts_orpheus::OrpheusEngine;
+use crate::tts_pocket::PocketEngine;
+use crate::tts_qwen3::Qwen3Engine;
+use crate::tts_supertonic::SupertonicEngine;
 use crate::whisper_engine::WhisperEngine;
 use std::path::PathBuf;
 use std::sync::{
@@ -43,8 +59,11 @@ pub fn run() {
     let data_dir = resolve_data_dir();
     let models_dir = data_dir.join("models");
     let peaks_dir = data_dir.join("peaks");
+    let tts_dir = data_dir.join("tts");
     let _ = std::fs::create_dir_all(&models_dir);
     let _ = std::fs::create_dir_all(&peaks_dir);
+    let _ = std::fs::create_dir_all(&tts_dir);
+    cleanup_stale_previews(&tts_dir, 3);
 
     let db_path = data_dir.join("subcraft.db");
     let db = Arc::new(
@@ -54,6 +73,14 @@ pub fn run() {
 
     let whisper = Arc::new(WhisperEngine::default());
     let downloads = Arc::new(DownloadManager::default());
+    let tts_downloads = Arc::new(TtsDownloadManager::default());
+    let supertonic = Arc::new(SupertonicEngine::default());
+    let chatterbox = Arc::new(ChatterboxEngine::default());
+    let kokoro = Arc::new(KokoroEngine::default());
+    let pocket = Arc::new(PocketEngine::default());
+    let qwen3 = Arc::new(Qwen3Engine::default());
+    let orpheus = Arc::new(OrpheusEngine::default());
+    let neutts = Arc::new(NeuTtsEngine::default());
     let batch = Arc::new(BatchRunner::default());
     let logs = Arc::new(LogStore::default());
     let media_server = Arc::new(
@@ -73,9 +100,18 @@ pub fn run() {
         data_dir,
         models_dir,
         peaks_dir,
+        tts_dir,
         db: Arc::clone(&db),
         whisper: Arc::clone(&whisper),
         downloads,
+        tts_downloads,
+        supertonic,
+        chatterbox,
+        kokoro,
+        pocket,
+        qwen3,
+        orpheus,
+        neutts,
         batch: Arc::clone(&batch),
         logs: Arc::clone(&logs),
         media_server,
@@ -172,6 +208,23 @@ pub fn run() {
             commands::register_media_file,
             commands::get_waveform_peaks,
             commands::export_enhanced_audio,
+            commands::tts_get_catalog,
+            commands::tts_install_engine,
+            commands::tts_delete_engine,
+            commands::tts_install_runtime,
+            commands::tts_cancel_download,
+            commands::tts_download_voice,
+            commands::tts_delete_voice,
+            commands::tts_synthesize_preview,
+            commands::tts_export_audio,
+            commands::list_tts_versions,
+            commands::set_active_tts_version,
+            commands::rename_tts_version,
+            commands::toggle_pin_tts_version,
+            commands::delete_tts_version,
+            commands::export_tts_version_file,
+            commands::create_tts_project,
+            commands::save_tts_project,
             commands::transcribe_file_stream,
             commands::cancel_transcription,
             commands::unload_whisper_model,

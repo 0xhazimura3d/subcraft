@@ -63,7 +63,7 @@ pub fn format_duration(seconds: f64) -> String {
     }
 }
 
-fn find_binary(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_binary(name: &str) -> Option<PathBuf> {
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(name);
@@ -276,8 +276,8 @@ pub fn decode_to_16k_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
         if status.status.success() && raw_bytes.len() >= 4 {
             let sample_count = raw_bytes.len() / 4;
             let mut samples = Vec::with_capacity(sample_count);
-            for chunk in raw_bytes.chunks_exact(4) {
-                samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            for &chunk in raw_bytes.as_chunks::<4>().0 {
+                samples.push(f32::from_le_bytes(chunk));
             }
             return Ok(samples);
         }
@@ -306,8 +306,8 @@ pub struct NativePcm {
 fn f32_bytes_to_vec(raw_bytes: Vec<u8>) -> Vec<f32> {
     let sample_count = raw_bytes.len() / 4;
     let mut samples = Vec::with_capacity(sample_count);
-    for chunk in raw_bytes.chunks_exact(4) {
-        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for &chunk in raw_bytes.as_chunks::<4>().0 {
+        samples.push(f32::from_le_bytes(chunk));
     }
     samples
 }
@@ -642,7 +642,7 @@ mod tests {
         assert!((dur - 1.0).abs() < 1e-6);
         assert_eq!(bytes.len(), 16 + 100 * 2);
         let max_val = bytes[17] as i8;
-        assert!(max_val >= 60 && max_val <= 66, "unexpected peak: {max_val}");
+        assert!((60..=66).contains(&max_val), "unexpected peak: {max_val}");
     }
 
     #[test]

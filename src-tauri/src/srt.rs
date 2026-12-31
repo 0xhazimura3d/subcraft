@@ -419,7 +419,7 @@ pub fn parse_srt(srt_text: &str) -> Vec<SubtitleCue> {
         };
         let start = parse_timestamp(lhs.trim());
         // VTT may have cue settings after the end timestamp, take first whitespace token
-        let end_token = rhs.trim().split_whitespace().next().unwrap_or("");
+        let end_token = rhs.split_whitespace().next().unwrap_or("");
         let end = parse_timestamp(end_token);
         let text = block[t_idx + 1..]
             .join("\n")

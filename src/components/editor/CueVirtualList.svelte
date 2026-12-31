@@ -10,7 +10,7 @@
   const virtualizer = createVirtualList({
     getCount: () => studio.filteredIndices.length,
     getScrollElement: () => scrollEl,
-    estimateSize: () => 118,
+    estimateSize: () => 124,
     getItemKey: (index) => {
       const cueIdx = studio.filteredIndices[index];
       return studio.cues[cueIdx]?.uid ?? index;
@@ -65,17 +65,17 @@
   }
 </script>
 
-<div bind:this={scrollEl} class="flex-1 overflow-y-auto px-3 sm:px-4 py-3">
+<div bind:this={scrollEl} class="flex-1 overflow-y-auto px-4 py-4">
   {#if studio.filteredIndices.length === 0}
-    <div class="max-w-4xl mx-auto py-16 text-center text-xs text-slate-400 space-y-2">
+    <div class="max-w-4xl mx-auto py-16 text-center text-[13px] text-ink-light-muted dark:text-ink-muted space-y-2">
       <div>
         {studio.qcFilterOnly
           ? studio.isEnglish
-            ? 'No cues with QC issues found.'
-            : 'لا توجد أسطر بها ملاحظات جودة.'
+            ? 'No cues with QC warnings'
+            : 'لا توجد أسطر بها ملاحظات جودة'
           : studio.isEnglish
-            ? 'No cues match your search filter.'
-            : 'لا توجد أسطر تطابق البحث.'}
+            ? 'No cues match this filter'
+            : 'لا توجد أسطر مطابقة للتصفية'}
       </div>
       {#if studio.qcFilterOnly || studio.searchQuery}
         <button
@@ -84,7 +84,7 @@
             studio.qcFilterOnly = false;
             studio.setSearchQuery('');
           }}
-          class="text-brand-500 font-bold hover:underline"
+          class="text-brand-700 dark:text-brand-400 font-medium hover:underline"
         >
           {studio.isEnglish ? 'Clear filters' : 'إلغاء التصفية'}
         </button>

@@ -2,45 +2,72 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  /* CHANGE THIS ONE LINE to A/B Arabic fonts (Vite HMR updates instantly):
-     "Tajawal" | "Cairo" | "IBM Plex Sans Arabic" | "Alexandria" |
-     "Noto Naskh Arabic" | "Amiri" | "Noto Sans Arabic" | "Vazirmatn" */
-  --arabic-font: "Vazirmatn";
-  --font-sans: var(--arabic-font), system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "JetBrains Mono", var(--arabic-font), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Amiri", "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Amiri", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Refined Pro Studio Dark Surface Hierarchy (Linear / Zed / NLE craft) */
-  --color-studio-bg: #090b10;
-  --color-studio-chrome: #0f1219;
-  --color-studio-panel: #141822;
-  --color-studio-card: #191e2b;
-  --color-studio-elevated: #202636;
-  --color-studio-border: #252c3d;
-  --color-studio-border-strong: #323c52;
+  /* Jade-Tinted Graphite Dark Ramp (harmonized with logo emerald) */
+  --color-studio-chrome: #0d100f;
+  --color-studio-bg: #121514;
+  --color-studio-panel: #171c1a;
+  --color-studio-card: #171c1a;
+  --color-studio-elevated: #1f2624;
+  --color-studio-hover: #27302d;
+  --color-studio-border: rgba(232, 242, 238, 0.08);
+  --color-studio-border-strong: rgba(232, 242, 238, 0.15);
 
-  /* Balanced Light Studio Surfaces */
-  --color-studio-light-bg: #f4f6fa;
+  /* Crisp Sage-Neutral Light Ramp */
+  --color-studio-light-bg: #f6f9f7;
   --color-studio-light-chrome: #ffffff;
-  --color-studio-light-panel: #f8fafc;
-  --color-studio-light-border: #e2e8f0;
+  --color-studio-light-panel: #edf3f0;
+  --color-studio-light-border: rgba(16, 30, 24, 0.09);
+  --color-studio-light-border-strong: rgba(16, 30, 24, 0.16);
 
-  /* Legacy aliases for smooth styling consistency */
-  --color-dark-950: #090b10;
-  --color-dark-900: #0f1219;
-  --color-dark-850: #141822;
-  --color-dark-800: #191e2b;
-  --color-dark-750: #202636;
-  --color-dark-700: #283044;
-  --color-dark-600: #364159;
-  --color-slate-750: #252c3d;
+  /* Three Text Roles (Dark & Light) */
+  --color-ink: #edf3f0;
+  --color-ink-secondary: #9ba8a3;
+  --color-ink-muted: #76857f;
+  --color-ink-light: #121a17;
+  --color-ink-light-secondary: #44544e;
+  --color-ink-light-muted: #667770;
 
-  /* Crisp Electric Studio Blue Accent */
-  --color-brand-50: #eff6ff;
-  --color-brand-100: #dbeafe;
-  --color-brand-400: #60a5fa;
-  --color-brand-500: #3b82f6;
-  --color-brand-600: #2563eb;
-  --color-brand-700: #1d4ed8;
+  /* Legacy dark aliases mapped into jade-graphite */
+  --color-dark-950: #0d100f;
+  --color-dark-900: #121514;
+  --color-dark-850: #171c1a;
+  --color-dark-800: #1b211f;
+  --color-dark-750: #1f2624;
+  --color-dark-700: #27302d;
+  --color-dark-600: #34403c;
+  --color-slate-750: #1f2624;
+
+  /* Primary Brand Emerald (from SubCraft logo) */
+  --color-brand-50: #ecfdf5;
+  --color-brand-100: #d1fae5;
+  --color-brand-400: #34d399;
+  --color-brand-500: #10b981;
+  --color-brand-600: #059669;
+  --color-brand-700: #047857;
+  --color-brand-800: #065f46;
+
+  /* Supporting Analogous Teal (Voiceover / DSP accent) */
+  --color-support: #0f766e;
+  --color-support-dark: #2dd4bf;
+
+  /* Supporting Warm Amber (Warnings / Unsaved / QC cautions) */
+  --color-warn: #b45309;
+  --color-warn-dark: #f59e0b;
+
+  /* Toned Semantic Colors */
+  --color-ok: #059669;
+  --color-ok-dark: #34d399;
+  --color-err: #dc2626;
+  --color-err-dark: #f06565;
+
+  --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root {
+  --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.dark {
@@ -58,8 +85,17 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid #3b82f6 !important;
+  outline: 2px solid #059669 !important;
   outline-offset: -2px;
+}
+
+html.dark button:focus-visible,
+html.dark a:focus-visible,
+html.dark input:focus-visible,
+html.dark select:focus-visible,
+html.dark textarea:focus-visible,
+html.dark [tabindex]:focus-visible {
+  outline-color: #10b981 !important;
 }
 
 /* Custom frameless titlebar drag regions */
@@ -75,25 +111,63 @@ textarea:focus-visible,
   -webkit-app-region: no-drag;
 }
 
-/* Subtle resize handles */
+/* Resize handles */
 .resize-handle-x {
   cursor: col-resize;
-  transition: background-color 120ms ease;
+  transition: background-color 140ms var(--ease-studio);
 }
 
 .resize-handle-x:hover,
 .resize-handle-x[data-resizing="true"] {
-  background-color: rgba(59, 130, 246, 0.55);
+  background-color: rgba(16, 185, 129, 0.45);
 }
 
 .resize-handle-y {
   cursor: row-resize;
-  transition: background-color 120ms ease;
+  transition: background-color 140ms var(--ease-studio);
 }
 
 .resize-handle-y:hover,
 .resize-handle-y[data-resizing="true"] {
-  background-color: rgba(59, 130, 246, 0.55);
+  background-color: rgba(16, 185, 129, 0.45);
+}
+
+/* Directional icon mirroring in RTL */
+[dir="rtl"] .icon-directional {
+  transform: scaleX(-1);
+}
+
+/* Transform-based progress fill (RTL fills from right, never animates width) */
+.studio-progress {
+  position: relative;
+  overflow: hidden;
+  border-radius: 9999px;
+}
+
+.studio-progress-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transition: transform 180ms var(--ease-studio);
+}
+
+[dir="rtl"] .studio-progress-fill {
+  transform-origin: right center;
+}
+
+@keyframes studio-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-studio-enter {
+  animation: studio-enter 180ms var(--ease-studio) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -107,32 +181,272 @@ textarea:focus-visible,
   }
 }
 
-/* Keep these in @layer base so Tailwind utilities (leading-*, font-*, py-*)
-   continue to win where set explicitly. */
 @layer base {
-  :lang(ar) {
-    line-height: 1.6;
-    letter-spacing: normal;
+  html {
+    font-family: var(--font-sans);
+    font-size: 16px;
   }
 
-  button, input, select, textarea {
+  :lang(ar),
+  [dir="rtl"] {
+    line-height: 1.7;
+    letter-spacing: 0 !important;
+  }
+
+  :lang(ar) *,
+  [dir="rtl"] * {
+    letter-spacing: 0;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
     font: inherit;
   }
 
-  button, input, select {
-    padding-block: 0.5em;
+  /* Custom range sliders & checkboxes in brand emerald (fallback for native range inputs) */
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    margin: 0;
+    padding: 0;
+    height: 20px;
+    background: transparent;
+    accent-color: #059669;
+    box-sizing: border-box;
+  }
+
+  input[type="range"]::-webkit-slider-runnable-track {
+    width: 100%;
+    height: 6px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 9999px;
+    background-color: rgba(16, 30, 24, 0.16);
+  }
+
+  html.dark input[type="range"]::-webkit-slider-runnable-track {
+    background-color: #27302d;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: -5px;
+    border: 2px solid #ffffff;
+    border-radius: 9999px;
+    background-color: #059669;
+    cursor: pointer;
+  }
+
+  html.dark input[type="range"] {
+    accent-color: #10b981;
+  }
+
+  html.dark input[type="range"]::-webkit-slider-thumb {
+    border-color: #171c1a;
+    background-color: #10b981;
+  }
+
+  input[type="checkbox"] {
+    accent-color: #059669;
+  }
+
+  html.dark input[type="checkbox"] {
+    accent-color: #10b981;
   }
 }
 
-body {
-  font-family: var(--font-sans);
+@layer components {
+  /* Primary button: Brand Logo Emerald with high-contrast ink */
+  .btn-primary {
+    background-color: #047857;
+    color: #ffffff;
+    border: 1px solid rgba(4, 120, 87, 0.9);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    transition: background-color 140ms var(--ease-studio), border-color 140ms var(--ease-studio), opacity 140ms var(--ease-studio), transform 120ms var(--ease-studio);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: #059669;
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .dark .btn-primary {
+    background-color: #10b981;
+    color: #041a11;
+    border-color: rgba(52, 211, 153, 0.5);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+  .dark .btn-primary:hover:not(:disabled) {
+    background-color: #34d399;
+  }
+
+  /* Supporting teal button (for Voiceover / DSP secondary actions) */
+  .btn-support {
+    background-color: rgba(15, 118, 110, 0.1);
+    color: #0f766e;
+    border: 1px solid rgba(15, 118, 110, 0.26);
+    transition: background-color 140ms var(--ease-studio), border-color 140ms var(--ease-studio), transform 120ms var(--ease-studio);
+  }
+  .btn-support:hover:not(:disabled) {
+    background-color: rgba(15, 118, 110, 0.16);
+    border-color: rgba(15, 118, 110, 0.4);
+  }
+  .btn-support:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .dark .btn-support {
+    background-color: rgba(45, 212, 191, 0.11);
+    color: #5eead4;
+    border-color: rgba(45, 212, 191, 0.28);
+  }
+  .dark .btn-support:hover:not(:disabled) {
+    background-color: rgba(45, 212, 191, 0.18);
+    border-color: rgba(45, 212, 191, 0.42);
+  }
+
+  /* Secondary raised button */
+  .btn-secondary {
+    background-color: #ffffff;
+    color: #121a17;
+    border: 1px solid rgba(16, 30, 24, 0.13);
+    box-shadow: 0 1px 2px rgba(10, 24, 18, 0.04);
+    transition: background-color 140ms var(--ease-studio), border-color 140ms var(--ease-studio), transform 120ms var(--ease-studio);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: #edf3f0;
+    border-color: rgba(5, 150, 105, 0.35);
+  }
+  .btn-secondary:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .dark .btn-secondary {
+    background-color: #1f2624;
+    color: #edf3f0;
+    border-color: rgba(232, 242, 238, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .dark .btn-secondary:hover:not(:disabled) {
+    background-color: #27302d;
+    border-color: rgba(16, 185, 129, 0.38);
+  }
+
+  /* Elevated dropdown & popover surface (distinct above sidebar & panels) */
+  .studio-popover {
+    background-color: #ffffff;
+    border: 1px solid rgba(16, 30, 24, 0.14);
+    box-shadow: 0 12px 30px rgba(10, 24, 18, 0.1), 0 2px 6px rgba(10, 24, 18, 0.05);
+    animation: studio-enter 160ms var(--ease-studio) both;
+  }
+  .dark .studio-popover {
+    background-color: #1b2220;
+    border-color: rgba(52, 211, 153, 0.22);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  /* Modal dialog frame */
+  .studio-modal {
+    background-color: #ffffff;
+    border: 1px solid rgba(16, 30, 24, 0.14);
+    box-shadow: 0 16px 40px rgba(10, 24, 18, 0.12);
+    animation: studio-enter 180ms var(--ease-studio) both;
+  }
+  .dark .studio-modal {
+    background-color: #171c1a;
+    border-color: rgba(232, 242, 238, 0.15);
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+
+  /* Active segmented tab / active row highlight with subtle emerald accent */
+  .studio-active-surface {
+    background-color: #ffffff;
+    border: 1px solid rgba(5, 150, 105, 0.32);
+    box-shadow: 0 1px 2px rgba(10, 24, 18, 0.05);
+  }
+  .dark .studio-active-surface {
+    background-color: #212b27;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    box-shadow: inset 0 1px 0 rgba(52, 211, 153, 0.14);
+  }
+
+  /* Quiet mono tag / keycap */
+  .studio-kbd {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    line-height: 16px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background-color: #edf3f0;
+    border: 1px solid rgba(16, 30, 24, 0.12);
+    color: #44544e;
+  }
+  .dark .studio-kbd {
+    background-color: #1f2624;
+    border-color: rgba(232, 242, 238, 0.12);
+    color: #9ba8a3;
+  }
+
+  /* Emerald-tinted mono code badge (dialects, active tags) */
+  .studio-badge-brand {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    line-height: 16px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background-color: rgba(5, 150, 105, 0.11);
+    border: 1px solid rgba(5, 150, 105, 0.24);
+    color: #047857;
+  }
+  .dark .studio-badge-brand {
+    background-color: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.26);
+    color: #34d399;
+  }
+
+  /* Supporting teal badge (Voiceover / TTS / DSP) */
+  .studio-badge-support {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    line-height: 16px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background-color: rgba(15, 118, 110, 0.1);
+    border: 1px solid rgba(15, 118, 110, 0.24);
+    color: #0f766e;
+  }
+  .dark .studio-badge-support {
+    background-color: rgba(45, 212, 191, 0.12);
+    border-color: rgba(45, 212, 191, 0.26);
+    color: #5eead4;
+  }
 }
 
-/* Explicit Arabic font & vertical clearance for Harakat (tashkeel) and dagger alif (U+0670) */
+/* Explicit Arabic vertical clearance for Harakat (tashkeel) and dagger alif (U+0670) */
 textarea[dir="auto"],
 input[dir="auto"] {
   font-family: var(--font-sans);
-  line-height: 1.85;
+  line-height: 1.9;
+}
+
+/* Keep placeholders aligned to the active UI direction (RTL in Arabic, LTR in English) */
+[dir="rtl"] input:not([dir="ltr"])::placeholder,
+[dir="rtl"] textarea:not([dir="ltr"])::placeholder {
+  direction: rtl;
+  text-align: right;
+  unicode-bidi: plaintext;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 ::-webkit-scrollbar {
@@ -145,10 +459,10 @@ input[dir="auto"] {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.32);
+  background: rgba(118, 133, 127, 0.3);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.58);
+  background: rgba(16, 185, 129, 0.5);
 }

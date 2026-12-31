@@ -152,6 +152,7 @@ fn mime_type_for_path(path: &Path) -> &'static str {
 /// Parse an HTTP `Range: bytes=...` header into an inclusive `(start, end)` byte range.
 /// Returns `Ok(Some((start, end)))` for a valid range, `Ok(None)` if not a byte range,
 /// or `Err(())` for an unsatisfiable range (416).
+#[allow(clippy::result_unit_err)]
 pub fn parse_byte_range(header_val: &str, file_len: u64) -> Result<Option<(u64, u64)>, ()> {
     if file_len == 0 {
         return Err(());

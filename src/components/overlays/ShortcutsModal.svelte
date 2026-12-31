@@ -4,52 +4,51 @@
   import { studio } from '../../lib/studio.svelte';
 
   const shortcuts = $derived([
-    { key: 'Space', en: 'Play / Pause media', ar: 'تشغيل / إيقاف مؤقت' },
+    { key: 'Space', en: 'Play or pause media', ar: 'تشغيل أو إيقاف مؤقت' },
     { key: 'Enter', en: 'Play selected cue segment', ar: 'تشغيل مقطع السطر المحدد' },
     { key: 'Shift + Enter', en: 'Insert line break inside cue', ar: 'سطر جديد داخل الترجمة' },
-    { key: 'Alt + ↑ / ↓', en: 'Select previous / next cue', ar: 'الانتقال للسطر السابق / التالي' },
-    { key: '← / →', en: 'Seek backward / forward 2s', ar: 'إرجاع / تقديم 2 ثانية' },
-    { key: 'Ctrl + S', en: 'Quick-save .SRT to disk', ar: 'حفظ سريع لملف .SRT' },
+    { key: 'Alt + Up / Down', en: 'Select previous or next cue', ar: 'الانتقال للسطر السابق أو التالي' },
+    { key: 'Left / Right', en: 'Seek backward or forward 2s', ar: 'إرجاع أو تقديم ثانيتين' },
+    { key: 'Ctrl + S', en: 'Save SRT to disk', ar: 'حفظ ملف SRT' },
     { key: 'Ctrl + O', en: 'Open video or audio file', ar: 'فتح ملف فيديو أو صوت' },
-    { key: 'Ctrl + K', en: 'Open Command Palette', ar: 'فتح لوحة الأوامر السريعة' },
-    { key: 'Ctrl + F', en: 'Find & Replace across cues', ar: 'بحث واستبدال في الأسطر' },
-    { key: 'Ctrl + Z / Y', en: 'Undo / Redo edit', ar: 'تراجع / إعادة' },
-    { key: 'Ctrl + Wheel', en: 'Zoom waveform timeline', ar: 'تكبير / تصغير الموجة الصوتية' },
-    { key: 'Double-Click Wave', en: 'Insert cue in gap / play cue', ar: 'إدراج سطر جديد في الفراغ' },
-    { key: 'Right-Click Wave', en: 'Cue context menu (Split/Merge/Delete)', ar: 'قائمة خيارات السطر (قص/دمج/حذف)' },
-    { key: '?', en: 'Toggle this shortcuts sheet', ar: 'إظهار/إخفاء دليل الاختصارات' },
+    { key: 'Ctrl + K', en: 'Open command palette', ar: 'فتح لوحة الأوامر' },
+    { key: 'Ctrl + F', en: 'Find and replace across cues', ar: 'بحث واستبدال في الأسطر' },
+    { key: 'Ctrl + Z / Y', en: 'Undo or redo edit', ar: 'تراجع أو إعادة' },
+    { key: 'Ctrl + Wheel', en: 'Zoom waveform timeline', ar: 'تكبير أو تصغير الموجة الصوتية' },
+    { key: 'Double-Click Wave', en: 'Insert cue in gap or play cue', ar: 'إدراج سطر جديد أو تشغيل السطر' },
+    { key: 'Right-Click Wave', en: 'Cue actions (split, merge, delete)', ar: 'خيارات السطر (قص، دمج، حذف)' },
+    { key: '?', en: 'Toggle keyboard shortcuts', ar: 'إظهار أو إخفاء الاختصارات' },
   ]);
 </script>
 
 {#if studio.showShortcutsModal}
-  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+  <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
     <div
       use:clickOutside={() => (studio.showShortcutsModal = false)}
-      class="w-full max-w-lg rounded-2xl bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border-strong shadow-2xl overflow-hidden"
+      class="studio-modal w-full max-w-lg rounded-2xl overflow-hidden"
     >
-      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-studio-border flex items-center justify-between">
+      <div class="px-5 py-4 border-b border-studio-light-border dark:border-studio-border flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <Keyboard class="w-4 h-4 text-brand-500" />
-          <h2 class="text-sm font-bold text-slate-900 dark:text-white">
-            {studio.isEnglish ? 'Keyboard Shortcuts' : 'اختصارات لوحة المفاتيح'}
+          <Keyboard class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+          <h2 class="text-sm font-medium text-ink-light dark:text-ink">
+            {studio.isEnglish ? 'Keyboard shortcuts' : 'اختصارات لوحة المفاتيح'}
           </h2>
         </div>
         <button
           type="button"
           onclick={() => (studio.showShortcutsModal = false)}
-          class="p-1 rounded-lg text-slate-400 hover:text-white"
+          class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink hover:bg-studio-light-panel dark:hover:bg-studio-elevated transition-colors duration-150"
+          aria-label="Close shortcuts"
         >
-          <X class="w-4 h-4" />
+          <X class="w-4 h-4" strokeWidth={1.5} />
         </button>
       </div>
 
-      <div class="p-4 max-h-[70vh] overflow-y-auto divide-y divide-slate-100 dark:divide-studio-border/60 text-xs">
+      <div class="p-4 max-h-[70vh] overflow-y-auto divide-y divide-studio-light-border dark:divide-studio-border text-[13px]">
         {#each shortcuts as s (s.key)}
-          <div class="py-2 flex items-center justify-between gap-3">
-            <span class="text-slate-700 dark:text-slate-200">{studio.isEnglish ? s.en : s.ar}</span>
-            <kbd dir="ltr" class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-studio-elevated border border-slate-200 dark:border-studio-border-strong font-mono text-[11px] font-bold text-brand-600 dark:text-brand-400 shrink-0">
-              {s.key}
-            </kbd>
+          <div class="py-2.5 flex items-center justify-between gap-4">
+            <span class="text-ink-light-secondary dark:text-ink-secondary">{studio.isEnglish ? s.en : s.ar}</span>
+            <kbd dir="ltr" class="studio-kbd shrink-0">{s.key}</kbd>
           </div>
         {/each}
       </div>

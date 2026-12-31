@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Upload } from 'lucide-svelte';
+  import { Plus, Upload } from 'lucide-svelte';
   import { onMount } from 'svelte';
   import AudioEnhanceModal from './components/overlays/AudioEnhanceModal.svelte';
   import CommandPalette from './components/overlays/CommandPalette.svelte';
@@ -13,6 +13,7 @@
   import ShortcutsModal from './components/overlays/ShortcutsModal.svelte';
   import Titlebar from './components/layout/Titlebar.svelte';
   import ToastStack from './components/overlays/ToastStack.svelte';
+  import TtsStudioPage from './components/tts/TtsStudioPage.svelte';
   import UpdateModal from './components/overlays/UpdateModal.svelte';
   import VideoPreview from './components/media/VideoPreview.svelte';
   import WaveformTimeline from './components/media/WaveformTimeline.svelte';
@@ -36,7 +37,7 @@
         raf = requestAnimationFrame(() => {
           raf = 0;
           const next = startW + (latestX - startX) * sign;
-          studio.leftRailWidth = Math.max(250, Math.min(440, Math.round(next)));
+          studio.leftRailWidth = Math.max(240, Math.min(360, Math.round(next / 4) * 4));
         });
       }
     };
@@ -66,7 +67,7 @@
         raf = requestAnimationFrame(() => {
           raf = 0;
           const next = startH - (latestY - startY);
-          studio.waveformHeight = Math.max(120, Math.min(300, Math.round(next)));
+          studio.waveformHeight = Math.max(128, Math.min(304, Math.round(next / 4) * 4));
         });
       }
     };
@@ -101,21 +102,25 @@
 
 <!-- Main Desktop Workspace Shell -->
 <div class="flex-1 flex overflow-hidden relative bg-studio-light-bg dark:bg-studio-bg">
-  <!-- Collapsible & Resizable Left Rail -->
-  <LeftRail />
-  {#if studio.leftRailOpen}
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      data-resizing={resizingRail}
-      onpointerdown={startRailResize}
-      class="resize-handle-x w-1 shrink-0 bg-transparent hover:bg-brand-500/40"
-    ></div>
+  <!-- Collapsible & Resizable Subtitling Rail (hidden during Voiceover Studio) -->
+  {#if studio.currentView !== 'tts'}
+    <LeftRail />
+    {#if studio.leftRailOpen}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        data-resizing={resizingRail}
+        onpointerdown={startRailResize}
+        class="resize-handle-x w-1 shrink-0 bg-transparent"
+      ></div>
+    {/if}
   {/if}
 
   <!-- Center Stage + Bottom Waveform Dock + Logs Drawer -->
   <main class="flex-1 flex flex-col overflow-hidden min-w-0">
-    {#if studio.currentView === 'projects' || !studio.isWorkspaceOpen}
+    {#if studio.currentView === 'tts'}
+      <TtsStudioPage />
+    {:else if studio.currentView === 'projects' || !studio.isWorkspaceOpen}
       <WelcomeDashboard />
     {:else}
       <!-- Editor & Video Split -->
@@ -124,33 +129,34 @@
           <EditorToolbar />
 
           {#if studio.cues.length === 0}
-            <div class="flex-1 flex items-center justify-center p-6">
-              <div class="max-w-md text-center space-y-3">
-                <h3 class="text-base font-bold text-slate-800 dark:text-slate-100">
+            <div class="flex-1 flex items-center justify-center p-8">
+              <div class="max-w-md text-center space-y-4">
+                <h2 class="text-base font-medium text-ink-light dark:text-ink">
                   {studio.isEnglish
-                    ? 'Media loaded — ready to transcribe'
-                    : 'تم تحميل الملف — جاهز للتفريغ'}
-                </h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400 leading-[1.7]">
+                    ? 'Media loaded and ready to transcribe'
+                    : 'تم تحميل الملف وجاهز للتفريغ'}
+                </h2>
+                <p class="text-[13px] text-ink-light-secondary dark:text-ink-secondary leading-[1.7]">
                   {studio.isEnglish
-                    ? 'Choose your Arabic dialect & Whisper GGML model in the left rail, then press Start Local Transcription — or import an existing .SRT file.'
-                    : 'اختر اللهجة العربية ونموذج Whisper من اللوحة الجانبية ثم اضغط بدء التفريغ المحلي، أو استورد ملف .SRT جاهز.'}
+                    ? 'Choose a dialect and Whisper model in the sidebar, then start local transcription or import an existing SRT file'
+                    : 'اختر اللهجة ونموذج Whisper من اللوحة الجانبية، ثم ابدأ التفريغ المحلي أو استورد ملف SRT جاهزاً'}
                 </p>
-                <div class="flex items-center justify-center gap-2 pt-1">
+                <div class="flex items-center justify-center gap-2 pt-2">
                   <button
                     type="button"
                     onclick={() => void studio.startTranscription()}
                     disabled={!studio.canTranscribe}
-                    class="px-4 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white text-xs font-bold transition"
+                    class="btn-primary h-9 px-4 rounded-lg text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    {studio.isEnglish ? 'Start Local Transcription' : 'بدء التفريغ المحلي'}
+                    {studio.isEnglish ? 'Start transcription' : 'بدء التفريغ المحلي'}
                   </button>
                   <button
                     type="button"
                     onclick={() => studio.addNewCueAtEnd()}
-                    class="px-3.5 py-2 rounded-xl bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border text-xs font-bold text-slate-700 dark:text-slate-200 transition"
+                    class="btn-secondary h-9 px-4 rounded-lg text-sm font-medium inline-flex items-center gap-2"
                   >
-                    {studio.isEnglish ? '+ Add First Cue' : '+ إضافة أول سطر'}
+                    <Plus class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+                    <span>{studio.isEnglish ? 'Add first cue' : 'إضافة أول سطر'}</span>
                   </button>
                 </div>
               </div>
@@ -172,7 +178,7 @@
         aria-orientation="horizontal"
         data-resizing={resizingWave}
         onpointerdown={startWaveResize}
-        class="resize-handle-y h-1 shrink-0 bg-transparent hover:bg-brand-500/40"
+        class="resize-handle-y h-1 shrink-0 bg-transparent"
       ></div>
       <WaveformTimeline />
     {/if}
@@ -183,13 +189,13 @@
 
   <!-- Full-Window Native Drag & Drop Overlay -->
   {#if studio.dragOver}
-    <div class="pointer-events-none fixed inset-0 z-50 bg-brand-600/15 backdrop-blur-[2px] border-2 border-dashed border-brand-500 flex items-center justify-center">
-      <div class="px-6 py-4 rounded-2xl bg-white/95 dark:bg-studio-panel/95 border border-brand-500/50 shadow-2xl flex items-center gap-3">
-        <Upload class="w-6 h-6 text-brand-500" />
-        <div class="text-sm font-bold text-slate-900 dark:text-white">
+    <div class="pointer-events-none fixed inset-0 z-50 bg-studio-bg/60 border-2 border-dashed border-brand-500 flex items-center justify-center">
+      <div class="studio-modal px-6 py-4 rounded-xl flex items-center gap-3">
+        <Upload class="w-4 h-4 text-brand-600 dark:text-brand-400" strokeWidth={1.5} />
+        <div class="text-sm font-medium text-ink-light dark:text-ink">
           {studio.isEnglish
-            ? 'Drop 1 file to open · Multiple files to Batch Queue · .SRT to import'
-            : 'أفلت ملفاً للفتح · عدة ملفات لقائمة الدفعة · أو .SRT للاستيراد'}
+            ? 'Drop a file to open, multiple files for batch queue, or SRT to import'
+            : 'أفلت ملفاً للفتح، أو عدة ملفات لقائمة الدفعة، أو ملف SRT للاستيراد'}
         </div>
       </div>
     </div>

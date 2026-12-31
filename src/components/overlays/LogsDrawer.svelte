@@ -11,10 +11,10 @@
   });
 
   function levelColor(level: string): string {
-    if (level === 'ERROR') return 'text-red-400 bg-red-500/10';
-    if (level === 'WARN') return 'text-amber-400 bg-amber-500/10';
-    if (level === 'SUCCESS') return 'text-emerald-400 bg-emerald-500/10';
-    return 'text-brand-400 bg-brand-500/10';
+    if (level === 'ERROR') return 'text-err dark:text-err-dark';
+    if (level === 'WARN') return 'text-warn dark:text-warn-dark';
+    if (level === 'SUCCESS') return 'text-ok dark:text-ok-dark';
+    return 'text-support dark:text-support-dark';
   }
 </script>
 
@@ -24,17 +24,17 @@
     class="shrink-0 border-t border-studio-light-border dark:border-studio-border bg-studio-light-chrome dark:bg-studio-bg flex flex-col overflow-hidden"
   >
     <!-- Header & Telemetry Bar -->
-    <div dir="ltr" class="h-9 px-3 border-b border-studio-light-border dark:border-studio-border bg-slate-50 dark:bg-studio-chrome flex items-center justify-between gap-3 text-xs">
-      <div class="flex items-center gap-2">
-        <span class="font-bold text-slate-700 dark:text-slate-200">Engine Logs & Telemetry</span>
+    <div dir="ltr" class="h-10 px-4 border-b border-studio-light-border dark:border-studio-border bg-studio-light-bg dark:bg-studio-chrome flex items-center justify-between gap-3 text-xs">
+      <div class="flex items-center gap-3">
+        <span class="font-medium text-ink-light dark:text-ink">Engine logs</span>
         <div class="flex items-center gap-1">
           {#each ['ALL', 'INFO', 'SUCCESS', 'WARN', 'ERROR'] as lvl (lvl)}
             <button
               type="button"
               onclick={() => (levelFilter = lvl as typeof levelFilter)}
-              class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold transition {levelFilter === lvl
-                ? 'bg-brand-600 text-white'
-                : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-studio-elevated'}"
+              class="h-6 px-2 rounded-md font-mono text-xs font-medium transition-colors duration-150 {levelFilter === lvl
+                ? 'studio-active-surface text-ink-light dark:text-ink'
+                : 'text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink'}"
             >
               {lvl}
             </button>
@@ -43,18 +43,18 @@
       </div>
 
       <!-- Live Telemetry Readouts -->
-      <div class="flex items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-        <span class="flex items-center gap-1">
-          <MemoryStick class="w-3.5 h-3.5 text-brand-500" />
+      <div class="flex items-center gap-3 font-mono text-xs tabular-nums text-ink-light-muted dark:text-ink-muted">
+        <span class="flex items-center gap-1.5">
+          <MemoryStick class="w-4 h-4" strokeWidth={1.5} />
           <span>RSS {studio.telemetry.rss_mb.toFixed(0)} MB</span>
         </span>
-        <span class="hidden sm:flex items-center gap-1">
-          <Cpu class="w-3.5 h-3.5 text-emerald-500" />
+        <span class="hidden sm:flex items-center gap-1.5">
+          <Cpu class="w-4 h-4" strokeWidth={1.5} />
           <span>{studio.cpuThreads}/{studio.telemetry.logical_cores}T</span>
         </span>
         {#if studio.telemetry.last_rtf}
-          <span class="hidden md:flex items-center gap-1 text-emerald-500 font-bold">
-            <Gauge class="w-3.5 h-3.5" />
+          <span class="hidden md:flex items-center gap-1.5 text-brand-700 dark:text-brand-400 font-medium">
+            <Gauge class="w-4 h-4" strokeWidth={1.5} />
             <span>{studio.telemetry.last_rtf}x RTF</span>
           </span>
         {/if}
@@ -62,9 +62,9 @@
           <button
             type="button"
             onclick={() => void studio.unloadModelFromRam()}
-            class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 hover:bg-amber-500 hover:text-slate-950 font-bold flex items-center gap-1 transition"
+            class="btn-secondary h-7 px-2 rounded-md text-xs font-medium flex items-center gap-1"
           >
-            <Zap class="w-3 h-3" />
+            <Zap class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
             <span>Unload {studio.telemetry.loaded_model_id}</span>
           </button>
         {/if}
@@ -72,35 +72,37 @@
         <button
           type="button"
           onclick={() => void studio.clearBackendLogs()}
-          class="p-1 rounded hover:bg-slate-200 dark:hover:bg-studio-elevated text-slate-400 hover:text-red-500"
+          class="h-7 w-7 rounded-md flex items-center justify-center hover:bg-studio-light-panel dark:hover:bg-studio-elevated text-ink-light-muted dark:text-ink-muted hover:text-err dark:hover:text-err-dark transition-colors duration-150"
           title="Clear logs"
+          aria-label="Clear logs"
         >
-          <Trash2 class="w-3.5 h-3.5" />
+          <Trash2 class="w-4 h-4" strokeWidth={1.5} />
         </button>
         <button
           type="button"
           onclick={() => (studio.logsDrawerOpen = false)}
-          class="p-1 rounded hover:bg-slate-200 dark:hover:bg-studio-elevated text-slate-400 hover:text-white"
+          class="h-7 w-7 rounded-md flex items-center justify-center hover:bg-studio-light-panel dark:hover:bg-studio-elevated text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink transition-colors duration-150"
           title="Close drawer"
+          aria-label="Close logs drawer"
         >
-          <X class="w-3.5 h-3.5" />
+          <X class="w-4 h-4" strokeWidth={1.5} />
         </button>
       </div>
     </div>
 
     <!-- Log Feed -->
-    <div dir="ltr" class="flex-1 overflow-y-auto p-2 font-mono text-[11px] space-y-1">
+    <div dir="ltr" class="flex-1 overflow-y-auto p-3 font-mono text-xs tabular-nums space-y-1">
       {#if filteredLogs.length === 0}
-        <div class="py-6 text-center text-slate-400">No log entries.</div>
+        <div class="py-6 text-center text-ink-light-muted dark:text-ink-muted">No log entries</div>
       {:else}
         {#each filteredLogs as entry (entry.id)}
-          <div class="flex items-start gap-2 px-2 py-0.5 rounded hover:bg-slate-100/70 dark:hover:bg-studio-panel/80">
-            <span class="text-slate-500 shrink-0">{entry.timestamp}</span>
-            <span class="px-1.5 rounded text-[10px] font-bold shrink-0 {levelColor(entry.level)}">
+          <div class="flex items-start gap-2 px-2 py-1 rounded hover:bg-studio-light-panel dark:hover:bg-studio-panel">
+            <span class="text-ink-light-muted dark:text-ink-muted shrink-0">{entry.timestamp}</span>
+            <span class="w-16 shrink-0 font-medium {levelColor(entry.level)}">
               {entry.level}
             </span>
-            <span class="text-brand-500 font-bold shrink-0">[{entry.source}]</span>
-            <span class="text-slate-700 dark:text-slate-300 break-words min-w-0">{entry.message}</span>
+            <span class="text-ink-light-secondary dark:text-ink-secondary shrink-0">[{entry.source}]</span>
+            <span class="text-ink-light dark:text-ink break-words min-w-0">{entry.message}</span>
           </div>
         {/each}
       {/if}

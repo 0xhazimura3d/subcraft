@@ -22,23 +22,21 @@
   import { clickOutside } from '../../lib/actions';
   import { findFirstVisibleCueIndex, formatPlayerTime, roundMs } from '../../lib/srt';
   import { studio } from '../../lib/studio.svelte';
+  import RangeSlider from '../ui/RangeSlider.svelte';
   import type { Cue } from '../../lib/types';
 
   let containerEl: HTMLDivElement | null = $state(null);
   let canvasEl: HTMLCanvasElement | null = $state(null);
-  // Non-reactive canvas viewport state to avoid Svelte churn during scroll/playback
   let scrollLeft = 0;
   let viewportWidth = 800;
-  let canvasHeight = 112;
+  let canvasHeight = 120;
 
-  // Two-layer offscreen caches: static (ruler + cues + unplayed bars) & played bars
   let staticCanvas: HTMLCanvasElement | null = null;
   let playedCanvas: HTMLCanvasElement | null = null;
   let hasDrawnPeaks = false;
   let staticDirty = true;
   let pendingRaf = 0;
 
-  // Drag state
   type DragMode =
     | null
     | { kind: 'scrub'; rectLeft: number }
@@ -56,7 +54,6 @@
   let dragMode: DragMode = null;
   let hoverCursor = $state<'default' | 'ew-resize' | 'pointer'>('default');
 
-  // Right-click context menu on a cue block
   let ctxMenu = $state<{ x: number; y: number; cue: Cue; clickTime: number } | null>(null);
   let speedMenuOpen = $state(false);
   const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -145,7 +142,6 @@
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
-    // Clicking inside top ruler always scrubs
     if (y > RULER_H) {
       const edgeHit = hitTestEdgeAtX(x);
       if (edgeHit) {
@@ -181,7 +177,6 @@
     if (!canvasEl) return;
 
     if (!dragMode) {
-      // offsetX/offsetY avoid forcing layout reflow via getBoundingClientRect() on hover
       const nextCursor =
         e.offsetY > RULER_H && hitTestEdgeAtX(e.offsetX) ? 'ew-resize' : 'pointer';
       if (nextCursor !== hoverCursor) {
@@ -240,7 +235,6 @@
       return;
     }
 
-    // Insert a new cue in the clicked gap, bounded by neighbors
     let prevEnd = 0;
     let nextStart = effectiveDuration;
     const cues = studio.cues;
@@ -274,8 +268,8 @@
     }
     studio.selectCue(hit.cue.uid);
     ctxMenu = {
-      x: Math.min(e.clientX, window.innerWidth - 190),
-      y: Math.min(e.clientY, window.innerHeight - 160),
+      x: Math.min(e.clientX, window.innerWidth - 196),
+      y: Math.min(e.clientY, window.innerHeight - 168),
       cue: hit.cue,
       clickTime: roundMs(xToTime(x)),
     };
@@ -329,27 +323,27 @@
     const isDark = studio.isDark;
     const zoom = studio.waveformZoom;
 
-    // 1. Background
-    sCtx.fillStyle = isDark ? '#0c0f16' : '#f1f5f9';
+    // 1. Jade-Graphite Mastering Surface
+    sCtx.fillStyle = isDark ? '#0d100f' : '#edf3f0';
     sCtx.fillRect(0, 0, w, h);
 
     // Ruler strip
-    sCtx.fillStyle = isDark ? '#121622' : '#e2e8f0';
+    sCtx.fillStyle = isDark ? '#121514' : '#f6f9f7';
     sCtx.fillRect(0, 0, w, RULER_H);
-    sCtx.strokeStyle = isDark ? '#252c3d' : '#cbd5e1';
+    sCtx.strokeStyle = isDark ? 'rgba(232, 242, 238, 0.08)' : 'rgba(16, 30, 24, 0.09)';
     sCtx.lineWidth = 1;
     sCtx.beginPath();
     sCtx.moveTo(0, RULER_H + 0.5);
     sCtx.lineTo(w, RULER_H + 0.5);
     sCtx.stroke();
 
-    // 2. Time Ruler Ticks (batched grid lines)
+    // 2. Time Ruler Ticks
     const tickStep =
       zoom >= 140 ? 1 : zoom >= 70 ? 2 : zoom >= 35 ? 5 : zoom >= 18 ? 10 : 30;
     const startSec = Math.floor(scrollLeft / zoom / tickStep) * tickStep;
     const endSec = Math.ceil((scrollLeft + w) / zoom);
 
-    sCtx.strokeStyle = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.12)';
+    sCtx.strokeStyle = isDark ? 'rgba(232, 242, 238, 0.06)' : 'rgba(16, 30, 24, 0.08)';
     sCtx.beginPath();
     for (let s = Math.max(0, startSec); s <= endSec; s += tickStep) {
       const x = Math.round(s * zoom - scrollLeft) + 0.5;
@@ -358,15 +352,15 @@
     }
     sCtx.stroke();
 
-    sCtx.font = '600 10px "JetBrains Mono", monospace';
-    sCtx.fillStyle = isDark ? '#64748b' : '#475569';
+    sCtx.font = '500 10px "JetBrains Mono", monospace';
+    sCtx.fillStyle = isDark ? '#76857f' : '#667770';
     sCtx.textBaseline = 'middle';
     for (let s = Math.max(0, startSec); s <= endSec; s += tickStep) {
       const x = Math.round(s * zoom - scrollLeft) + 0.5;
       sCtx.fillText(formatPlayerTime(s), x + 4, RULER_H / 2 + 0.5);
     }
 
-    // 3. Subtitle Cue Regions (O(log N) start + visible window break)
+    // 3. Subtitle Cue Regions
     const cues = studio.cues;
     const waveTop = RULER_H + 2;
     const waveH = h - waveTop - 2;
@@ -374,7 +368,7 @@
     const viewEndSec = (scrollLeft + w) / zoom;
     const firstCueIdx = findFirstVisibleCueIndex(cues, viewStartSec);
 
-    sCtx.font = '700 10px "Amiri", "Noto Sans Arabic", sans-serif';
+    sCtx.font = '700 11px "Amiri", "IBM Plex Sans", sans-serif';
     sCtx.textBaseline = 'top';
 
     for (let i = firstCueIdx; i < cues.length; i++) {
@@ -393,47 +387,48 @@
       const drawW = Math.max(2, Math.min(w, x2) - drawX);
 
       sCtx.fillStyle = hasOverlap
-        ? 'rgba(239, 68, 68, 0.22)'
+        ? 'rgba(240, 101, 101, 0.22)'
         : isSelected
-          ? 'rgba(59, 130, 246, 0.25)'
+          ? 'rgba(16, 185, 129, 0.22)'
           : isActive
-            ? 'rgba(16, 185, 129, 0.22)'
+            ? 'rgba(45, 212, 191, 0.18)'
             : isDark
-              ? 'rgba(59, 130, 246, 0.11)'
-              : 'rgba(37, 99, 235, 0.12)';
+              ? 'rgba(16, 185, 129, 0.08)'
+              : 'rgba(5, 150, 105, 0.08)';
       sCtx.fillRect(drawX, waveTop, drawW, waveH);
 
       // Edge handles
       sCtx.fillStyle = hasOverlap
-        ? '#ef4444'
+        ? '#f06565'
         : isSelected
-          ? '#60a5fa'
-          : isDark
-            ? 'rgba(96, 165, 250, 0.55)'
-            : 'rgba(37, 99, 235, 0.55)';
+          ? '#34d399'
+          : isActive
+            ? '#2dd4bf'
+            : isDark
+              ? 'rgba(52, 211, 153, 0.35)'
+              : 'rgba(5, 150, 105, 0.38)';
       if (x1 >= 0 && x1 <= w) sCtx.fillRect(x1, waveTop, 2, waveH);
       if (x2 >= 0 && x2 <= w) sCtx.fillRect(x2 - 2, waveTop, 2, waveH);
 
       // Cue label when wide enough
-      if (drawW > 36) {
+      if (drawW > 40) {
         sCtx.save();
         sCtx.beginPath();
         sCtx.rect(drawX + 4, waveTop + 2, drawW - 8, 18);
         sCtx.clip();
-        sCtx.fillStyle = isDark ? '#e2e8f0' : '#0f172a';
+        sCtx.fillStyle = isDark ? '#edf3f0' : '#121a17';
         const snippet = `#${c.id} ${c.text.slice(0, 32)}`;
         sCtx.fillText(snippet, drawX + 5, waveTop + 3);
         sCtx.restore();
       }
     }
 
-    // 4. Waveform Min/Max Amplitude Bars (single batched Path2D for unplayed & played layers)
+    // 4. Waveform Min/Max Amplitude Bars
     const peaks = studio.waveformPeaks;
     const midY = waveTop + waveH * 0.56;
     const maxAmp = waveH * 0.36;
 
-    // Center baseline
-    sCtx.strokeStyle = isDark ? 'rgba(148,163,184,0.18)' : 'rgba(15,23,42,0.14)';
+    sCtx.strokeStyle = isDark ? 'rgba(232, 242, 238, 0.08)' : 'rgba(16, 30, 24, 0.1)';
     sCtx.beginPath();
     sCtx.moveTo(0, midY);
     sCtx.lineTo(w, midY);
@@ -469,10 +464,10 @@
         wavePath.rect(px, yTop, 1.5, barH);
       }
 
-      sCtx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.45)' : 'rgba(71, 85, 105, 0.45)';
+      sCtx.fillStyle = isDark ? 'rgba(155, 168, 163, 0.38)' : 'rgba(68, 84, 78, 0.38)';
       sCtx.fill(wavePath);
 
-      pCtx.fillStyle = '#3b82f6';
+      pCtx.fillStyle = isDark ? '#10b981' : '#059669';
       pCtx.fill(wavePath);
     }
   }
@@ -498,7 +493,6 @@
     const zoom = studio.waveformZoom;
     const curTime = studio.currentTime;
 
-    // Auto-follow playhead while playing
     if (studio.isPlaying && studio.waveformAutoScroll && !dragMode) {
       const playX = curTime * zoom - scrollLeft;
       if (playX > w * 0.8 || playX < 0) {
@@ -515,11 +509,9 @@
       staticDirty = false;
     }
 
-    // 1. Blit cached static layer (device-pixel 1:1)
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(staticCanvas!, 0, 0);
 
-    // 2. Overlay blue played waveform slice up to playhead
     const playheadX = curTime * zoom - scrollLeft;
     if (hasDrawnPeaks && playheadX > 0) {
       const clipW = Math.min(targetW, Math.round(playheadX * dpr));
@@ -528,27 +520,27 @@
       }
     }
 
-    // 3. Playhead Needle
+    // Warm Amber Playhead Needle (contrasts crisply against emerald waveform)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (playheadX >= -2 && playheadX <= w + 2) {
-      ctx.strokeStyle = '#ef4444';
+      const accent = studio.isDark ? '#f59e0b' : '#b45309';
+      ctx.strokeStyle = accent;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(playheadX, 0);
       ctx.lineTo(playheadX, h);
       ctx.stroke();
 
-      ctx.fillStyle = '#ef4444';
+      ctx.fillStyle = accent;
       ctx.beginPath();
       ctx.moveTo(playheadX - 5, 0);
       ctx.lineTo(playheadX + 5, 0);
-      ctx.lineTo(playheadX, 8);
+      ctx.lineTo(playheadX, 7);
       ctx.closePath();
       ctx.fill();
     }
   }
 
-  // Re-render static layer only when visual inputs actually change (zero idle rAF loop)
   $effect(() => {
     void canvasEl;
     void studio.isDark;
@@ -605,23 +597,25 @@
         type="button"
         onclick={() => studio.seekRelative(-5)}
         disabled={!studio.mediaUrl}
-        class="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-studio-elevated hover:text-slate-900 dark:hover:text-white disabled:opacity-30 transition"
+        class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-panel dark:hover:bg-studio-elevated hover:text-ink-light dark:hover:text-ink disabled:opacity-30 transition-colors duration-150"
         title="-5s"
+        aria-label="Rewind 5 seconds"
       >
-        <Rewind class="w-3.5 h-3.5" />
+        <Rewind class="w-4 h-4" strokeWidth={1.5} />
       </button>
 
       <button
         type="button"
         onclick={() => studio.togglePlay()}
         disabled={!studio.mediaUrl}
-        class="w-7 h-7 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-35 text-white flex items-center justify-center shadow-xs transition"
+        class="btn-primary w-8 h-8 rounded-lg disabled:opacity-35 flex items-center justify-center"
         title="Play / Pause (Space)"
+        aria-label="Play or pause"
       >
         {#if studio.isPlaying}
-          <Pause class="w-3.5 h-3.5" />
+          <Pause class="w-4 h-4" strokeWidth={1.5} />
         {:else}
-          <Play class="w-3.5 h-3.5 translate-x-0.5" />
+          <Play class="w-4 h-4" strokeWidth={1.5} />
         {/if}
       </button>
 
@@ -629,96 +623,98 @@
         type="button"
         onclick={() => studio.seekRelative(5)}
         disabled={!studio.mediaUrl}
-        class="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-studio-elevated hover:text-slate-900 dark:hover:text-white disabled:opacity-30 transition"
+        class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-panel dark:hover:bg-studio-elevated hover:text-ink-light dark:hover:text-ink disabled:opacity-30 transition-colors duration-150"
         title="+5s"
+        aria-label="Forward 5 seconds"
       >
-        <FastForward class="w-3.5 h-3.5" />
+        <FastForward class="w-4 h-4" strokeWidth={1.5} />
       </button>
 
       <button
         type="button"
         onclick={() => studio.playCueSegment(studio.getSelectedOrFirstCue())}
         disabled={!studio.mediaUrl || studio.cues.length === 0}
-        class="px-2 py-1 rounded-lg bg-brand-500/10 hover:bg-brand-500/20 text-brand-600 dark:text-brand-400 font-bold flex items-center gap-1 disabled:opacity-30 transition"
+        class="btn-secondary h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 disabled:opacity-30"
         title="Play selected cue (Enter)"
       >
-        <Target class="w-3.5 h-3.5" />
+        <Target class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
         <span class="hidden md:inline">Cue</span>
       </button>
 
       <button
         type="button"
         onclick={() => (studio.loopSelectedCue = !studio.loopSelectedCue)}
-        class="p-1.5 rounded-lg transition {studio.loopSelectedCue
-          ? 'bg-brand-500/15 text-brand-500'
-          : 'text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-studio-elevated'}"
+        class="h-8 w-8 rounded-lg flex items-center justify-center transition-colors duration-150 {studio.loopSelectedCue
+          ? 'bg-brand-500/15 text-brand-700 dark:text-brand-400'
+          : 'text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink hover:bg-studio-light-panel dark:hover:bg-studio-elevated'}"
         title="Loop selected cue"
+        aria-label="Loop selected cue"
       >
-        <Repeat class="w-3.5 h-3.5" />
+        <Repeat class="w-4 h-4" strokeWidth={1.5} />
       </button>
 
-      <span class="font-mono text-xs font-bold text-slate-700 dark:text-slate-200 ms-1.5">
+      <span class="font-mono text-xs tabular-nums font-medium text-ink-light dark:text-ink ms-2">
         {formatPlayerTime(studio.displayTime)}
-        <span class="text-slate-400 font-normal">/ {formatPlayerTime(effectiveDuration)}</span>
+        <span class="text-ink-light-muted dark:text-ink-muted font-normal"> / {formatPlayerTime(effectiveDuration)}</span>
       </span>
     </div>
 
-    <!-- Center: Live Caption Monitor (when video pane is hidden) -->
+    <!-- Center: Live Caption Monitor -->
     <div class="hidden lg:flex items-center justify-center flex-1 min-w-0 px-2">
       {#if studio.activeCueDisplayText}
-        <div class="px-3 py-0.5 rounded-md bg-slate-900/90 dark:bg-black/80 border border-slate-700/60 text-white text-xs font-bold truncate max-w-xl" dir="auto">
+        <div class="px-3 py-1 rounded-md bg-studio-light-panel dark:bg-studio-panel border border-studio-light-border dark:border-studio-border text-ink-light dark:text-ink text-[13px] font-medium truncate max-w-xl" dir="auto">
           {studio.activeCueDisplayText}
         </div>
       {:else if studio.waveformLoading}
-        <span class="text-[11px] text-brand-500 flex items-center gap-1.5 font-bold">
-          <Loader2 class="w-3.5 h-3.5 animate-spin" />
-          <span>{studio.isEnglish ? 'Extracting Rust waveform...' : 'جاري استخراج الموجة الصوتية...'}</span>
+        <span class="text-xs text-brand-700 dark:text-brand-400 flex items-center gap-2 font-medium">
+          <Loader2 class="w-4 h-4 animate-spin" strokeWidth={1.5} />
+          <span>{studio.isEnglish ? 'Extracting waveform' : 'استخراج الموجة الصوتية'}</span>
         </span>
       {/if}
     </div>
 
-    <!-- Right: Volume, Speed, Waveform Zoom, Logs Drawer Toggle -->
+    <!-- Right: Volume, Speed, Waveform Zoom, Logs Toggle -->
     <div class="flex items-center gap-2 shrink-0">
-      <div class="hidden sm:flex items-center gap-1">
+      <div class="hidden sm:flex items-center gap-1.5">
         <button
           type="button"
           onclick={() => studio.toggleMute()}
-          class="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
+          class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink"
           aria-label="Toggle mute"
         >
           {#if studio.isMuted || studio.volume === 0}
-            <VolumeX class="w-3.5 h-3.5 text-red-400" />
+            <VolumeX class="w-4 h-4 text-err dark:text-err-dark" strokeWidth={1.5} />
           {:else}
-            <Volume2 class="w-3.5 h-3.5" />
+            <Volume2 class="w-4 h-4" strokeWidth={1.5} />
           {/if}
         </button>
-        <input
-          type="range"
-          min="0"
-          max="1"
-          step="0.05"
+        <RangeSlider
+          min={0}
+          max={1}
+          step={0.05}
+          size="sm"
           value={studio.isMuted ? 0 : studio.volume}
-          oninput={(e) => studio.setVolume(parseFloat(e.currentTarget.value))}
-          class="w-14 accent-brand-500 cursor-pointer"
-          aria-label="Volume"
+          oninput={(v) => studio.setVolume(v)}
+          class="w-16"
+          ariaLabel="Volume"
         />
       </div>
 
-      <!-- Custom Dark/Light Playback Speed Popover -->
+      <!-- Playback Speed Popover -->
       <div class="relative" use:clickOutside={() => (speedMenuOpen = false)}>
         <button
           type="button"
           onclick={() => (speedMenuOpen = !speedMenuOpen)}
-          class="bg-slate-100 dark:bg-studio-panel border border-slate-200 dark:border-studio-border hover:border-brand-500/60 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 transition cursor-pointer"
+          class="btn-secondary h-8 px-2.5 rounded-lg font-mono text-xs tabular-nums font-medium flex items-center gap-1 cursor-pointer"
           aria-label="Playback speed"
           title={studio.isEnglish ? 'Playback speed' : 'سرعة التشغيل'}
         >
           <span>{studio.playbackSpeed.toFixed(studio.playbackSpeed % 1 === 0 ? 1 : 2).replace(/0$/, '')}x</span>
-          <ChevronUp class="w-3 h-3 text-slate-400 transition-transform {speedMenuOpen ? 'rotate-180' : ''}" />
+          <ChevronUp class="w-4 h-4 text-ink-light-muted dark:text-ink-muted transition-transform duration-150 {speedMenuOpen ? 'rotate-180' : ''}" strokeWidth={1.5} />
         </button>
 
         {#if speedMenuOpen}
-          <div class="absolute bottom-full mb-1.5 right-0 w-24 rounded-xl bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border-strong shadow-2xl py-1 z-50">
+          <div class="studio-popover absolute bottom-full mb-2 right-0 w-24 rounded-xl py-1 z-50">
             {#each SPEED_OPTIONS as rate (rate)}
               <button
                 type="button"
@@ -726,13 +722,13 @@
                   studio.setSpeed(rate);
                   speedMenuOpen = false;
                 }}
-                class="w-full px-2.5 py-1.5 font-mono text-xs flex items-center justify-between transition {studio.playbackSpeed === rate
-                  ? 'bg-brand-500/15 text-brand-600 dark:text-brand-400 font-bold'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-studio-elevated'}"
+                class="w-full px-3 py-1.5 font-mono text-xs tabular-nums flex items-center justify-between transition-colors duration-150 {studio.playbackSpeed === rate
+                  ? 'bg-brand-500/10 text-ink-light dark:text-ink font-medium'
+                  : 'text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-panel dark:hover:bg-studio-elevated'}"
               >
                 <span>{rate.toFixed(rate % 1 === 0 ? 1 : 2).replace(/0$/, '')}x</span>
                 {#if studio.playbackSpeed === rate}
-                  <Check class="w-3 h-3 text-brand-500" />
+                  <Check class="w-4 h-4 text-brand-600 dark:text-brand-400" strokeWidth={1.5} />
                 {/if}
               </button>
             {/each}
@@ -740,47 +736,49 @@
         {/if}
       </div>
 
-      <div class="h-4 w-px bg-slate-200 dark:bg-studio-border"></div>
+      <div class="h-4 w-px bg-studio-light-border dark:bg-studio-border"></div>
 
       <!-- Waveform Zoom Controls -->
       <div class="flex items-center gap-1">
         <button
           type="button"
           onclick={() => (studio.waveformZoom = Math.max(10, Math.round(studio.waveformZoom * 0.78)))}
-          class="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
+          class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink"
           title="Zoom out"
+          aria-label="Zoom out"
         >
-          <ZoomOut class="w-3.5 h-3.5" />
+          <ZoomOut class="w-4 h-4" strokeWidth={1.5} />
         </button>
-        <input
-          type="range"
-          min="10"
-          max="260"
-          step="5"
+        <RangeSlider
+          min={10}
+          max={260}
+          step={5}
+          size="sm"
           bind:value={studio.waveformZoom}
-          class="w-16 accent-brand-500 cursor-pointer"
-          aria-label="Waveform zoom"
+          class="w-16"
+          ariaLabel="Waveform zoom"
         />
         <button
           type="button"
           onclick={() => (studio.waveformZoom = Math.min(260, Math.round(studio.waveformZoom * 1.28)))}
-          class="p-1 rounded text-slate-400 hover:text-slate-800 dark:hover:text-white"
+          class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink"
           title="Zoom in (Ctrl+Wheel)"
+          aria-label="Zoom in"
         >
-          <ZoomIn class="w-3.5 h-3.5" />
+          <ZoomIn class="w-4 h-4" strokeWidth={1.5} />
         </button>
       </div>
 
-      <!-- Logs & Telemetry Drawer Button -->
+      <!-- Logs Drawer Toggle -->
       <button
         type="button"
         onclick={() => (studio.logsDrawerOpen = !studio.logsDrawerOpen)}
-        class="px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition {studio.logsDrawerOpen
-          ? 'bg-brand-600 border-brand-600 text-white'
-          : 'border-slate-200 dark:border-studio-border text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-studio-elevated'}"
-        title="Toggle Logs & Performance Telemetry"
+        class="h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors duration-150 {studio.logsDrawerOpen
+          ? 'studio-active-surface border-brand-600/50 dark:border-brand-500/50 text-ink-light dark:text-ink'
+          : 'border-studio-light-border dark:border-studio-border text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-panel dark:hover:bg-studio-elevated'}"
+        title="Toggle logs drawer"
       >
-        <ScrollText class="w-3.5 h-3.5" />
+        <ScrollText class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
         <span class="hidden md:inline">Logs</span>
       </button>
     </div>
@@ -811,7 +809,7 @@
       <div
         use:clickOutside={() => (ctxMenu = null)}
         style="left: {ctxMenu.x}px; top: {ctxMenu.y}px;"
-        class="fixed z-50 w-44 rounded-xl bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border-strong shadow-2xl py-1 text-xs"
+        class="studio-popover fixed z-50 w-48 rounded-xl py-1 text-[13px]"
       >
         <button
           type="button"
@@ -819,10 +817,10 @@
             studio.playCueSegment(targetCue);
             ctxMenu = null;
           }}
-          class="w-full px-3 py-1.5 text-start hover:bg-slate-100 dark:hover:bg-studio-elevated flex items-center gap-2 text-slate-700 dark:text-slate-200"
+          class="w-full px-3 py-2 text-start hover:bg-studio-light-panel dark:hover:bg-studio-elevated flex items-center gap-2 text-ink-light dark:text-ink transition-colors duration-150"
         >
-          <Play class="w-3.5 h-3.5 text-brand-500" />
-          <span>{studio.isEnglish ? `Play Cue #${targetCue.id}` : `تشغيل السطر #${targetCue.id}`}</span>
+          <Play class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+          <span>{studio.isEnglish ? `Play cue #${targetCue.id}` : `تشغيل السطر #${targetCue.id}`}</span>
         </button>
         <button
           type="button"
@@ -830,10 +828,10 @@
             studio.splitCueByUid(targetCue.uid, clickTime);
             ctxMenu = null;
           }}
-          class="w-full px-3 py-1.5 text-start hover:bg-slate-100 dark:hover:bg-studio-elevated flex items-center gap-2 text-slate-700 dark:text-slate-200"
+          class="w-full px-3 py-2 text-start hover:bg-studio-light-panel dark:hover:bg-studio-elevated flex items-center gap-2 text-ink-light dark:text-ink transition-colors duration-150"
         >
-          <Scissors class="w-3.5 h-3.5 text-amber-500" />
-          <span>{studio.isEnglish ? 'Split Here' : 'تقسيم هنا'}</span>
+          <Scissors class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+          <span>{studio.isEnglish ? 'Split here' : 'تقسيم هنا'}</span>
         </button>
         <button
           type="button"
@@ -841,22 +839,22 @@
             studio.mergeWithNextByUid(targetCue.uid);
             ctxMenu = null;
           }}
-          class="w-full px-3 py-1.5 text-start hover:bg-slate-100 dark:hover:bg-studio-elevated flex items-center gap-2 text-slate-700 dark:text-slate-200"
+          class="w-full px-3 py-2 text-start hover:bg-studio-light-panel dark:hover:bg-studio-elevated flex items-center gap-2 text-ink-light dark:text-ink transition-colors duration-150"
         >
-          <Link2 class="w-3.5 h-3.5 text-slate-400" />
-          <span>{studio.isEnglish ? 'Merge with Next' : 'دمج مع التالي'}</span>
+          <Link2 class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
+          <span>{studio.isEnglish ? 'Merge with next' : 'دمج مع التالي'}</span>
         </button>
-        <div class="my-1 border-t border-slate-100 dark:border-studio-border"></div>
+        <div class="my-1 border-t border-studio-light-border dark:border-studio-border"></div>
         <button
           type="button"
           onclick={() => {
             studio.deleteCueByUid(targetCue.uid);
             ctxMenu = null;
           }}
-          class="w-full px-3 py-1.5 text-start hover:bg-red-500/10 text-red-500 flex items-center gap-2 font-bold"
+          class="w-full px-3 py-2 text-start hover:bg-err/10 text-err dark:text-err-dark flex items-center gap-2 font-medium transition-colors duration-150"
         >
-          <Trash2 class="w-3.5 h-3.5" />
-          <span>{studio.isEnglish ? 'Delete Cue' : 'حذف السطر'}</span>
+          <Trash2 class="w-4 h-4" strokeWidth={1.5} />
+          <span>{studio.isEnglish ? 'Delete cue' : 'حذف السطر'}</span>
         </button>
       </div>
     {/if}

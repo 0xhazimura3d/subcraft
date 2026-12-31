@@ -9,7 +9,6 @@
     Replace,
     Save,
     Search,
-    Sparkles,
     Undo2,
     Wrench,
     X,
@@ -27,53 +26,53 @@
 </script>
 
 <!-- MAIN EDITOR TOOLBAR WITH QC STRIP -->
-<div class="h-11 shrink-0 border-b border-studio-light-border dark:border-studio-border bg-studio-light-chrome dark:bg-studio-chrome px-3 flex items-center justify-between gap-2 z-20">
-  <!-- Start: Search + QC Pills + Auto-save -->
+<div class="h-12 shrink-0 border-b border-studio-light-border dark:border-studio-border bg-studio-light-chrome dark:bg-studio-chrome px-4 flex items-center justify-between gap-3 z-20">
+  <!-- Start: Search + QC + Sync Status -->
   <div class="flex items-center gap-2 min-w-0 flex-1">
     <div class="relative w-44 sm:w-56 shrink-0">
-      <Search class="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <Search class="w-4 h-4 text-ink-light-muted dark:text-ink-muted absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" strokeWidth={1.5} />
       <input
         type="text"
         value={studio.searchQuery}
         oninput={(e) => studio.setSearchQuery(e.currentTarget.value)}
-        placeholder={studio.isEnglish ? 'Filter cues...' : 'بحث في الأسطر...'}
-        class="w-full bg-slate-100 dark:bg-studio-panel border border-slate-200 dark:border-studio-border rounded-lg py-1 ps-8 pe-6 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-brand-500 select-text"
+        placeholder={studio.isEnglish ? 'Filter cues' : 'تصفية الأسطر'}
+        class="w-full h-8 bg-studio-light-bg dark:bg-studio-panel border border-studio-light-border dark:border-studio-border rounded-lg ps-9 pe-7 text-[13px] text-ink-light dark:text-ink placeholder:text-ink-light-muted dark:placeholder:text-ink-muted focus:outline-none focus:border-brand-500 select-text"
       />
       {#if studio.searchQuery}
         <button
           type="button"
           onclick={() => studio.setSearchQuery('')}
-          class="absolute end-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-white p-0.5"
+          class="absolute end-1.5 top-1/2 -translate-y-1/2 text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink p-0.5"
           aria-label="Clear search"
         >
-          <X class="w-3.5 h-3.5" />
+          <X class="w-4 h-4" strokeWidth={1.5} />
         </button>
       {/if}
     </div>
 
     <!-- Subtitle QC Status Strip -->
     {#if studio.cues.length > 0}
-      <div class="hidden md:flex items-center gap-1.5">
+      <div class="hidden md:flex items-center gap-2">
         <button
           type="button"
           onclick={() => (studio.qcFilterOnly = !studio.qcFilterOnly)}
-          class="px-2 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 transition {studio.qcFilterOnly
-            ? 'bg-amber-500 text-slate-950 border-amber-500'
+          class="h-8 px-2.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors duration-150 {studio.qcFilterOnly
+            ? 'border-warn dark:border-warn-dark bg-warn/15 dark:bg-warn-dark/15 text-warn dark:text-warn-dark'
             : studio.qcSummary.totalIssues > 0
-              ? 'bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
-              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'}"
-          title={studio.isEnglish ? 'Toggle filter: show cues with QC warnings only' : 'تصفية: إظهار الأسطر التي بها ملاحظات جودة فقط'}
+              ? 'border-warn/35 dark:border-warn-dark/35 bg-warn/8 dark:bg-warn-dark/8 text-warn dark:text-warn-dark hover:bg-warn/15'
+              : 'border-brand-600/25 dark:border-brand-500/25 bg-brand-500/8 text-brand-700 dark:text-brand-400 hover:bg-brand-500/14'}"
+          title={studio.isEnglish ? 'Show only cues with QC warnings' : 'إظهار الأسطر التي بها ملاحظات جودة فقط'}
         >
           {#if studio.qcSummary.totalIssues > 0}
-            <Filter class="w-3 h-3" />
-            <span>
+            <Filter class="w-4 h-4" strokeWidth={1.5} />
+            <span class="tabular-nums">
               {studio.isEnglish
-                ? `${studio.qcSummary.totalIssues} QC Issue${studio.qcSummary.totalIssues === 1 ? '' : 's'}`
+                ? `${studio.qcSummary.totalIssues} QC`
                 : `${studio.qcSummary.totalIssues} ملاحظة جودة`}
             </span>
           {:else}
-            <Check class="w-3 h-3" />
-            <span>{studio.isEnglish ? 'QC Clean' : 'الجودة ممتازة'}</span>
+            <Check class="w-4 h-4 text-ok dark:text-ok-dark" strokeWidth={1.5} />
+            <span>{studio.isEnglish ? 'QC clean' : 'الجودة سليمة'}</span>
           {/if}
         </button>
 
@@ -81,69 +80,65 @@
           <button
             type="button"
             onclick={() => studio.autoFixOverlaps()}
-            class="px-2 py-1 rounded-lg text-[11px] font-bold bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white border border-red-500/30 flex items-center gap-1 transition"
-            title={studio.isEnglish ? 'Automatically resolve all overlapping timestamps' : 'إصلاح جميع التداخلات الزمنية بنقرة واحدة'}
+            class="h-8 px-2.5 rounded-lg text-xs font-medium bg-err/10 dark:bg-err-dark/15 hover:bg-err dark:hover:bg-err-dark text-err dark:text-err-dark hover:text-white border border-err/30 dark:border-err-dark/30 flex items-center gap-1.5 transition-colors duration-150"
+            title={studio.isEnglish ? 'Resolve overlapping timestamps' : 'إصلاح التداخلات الزمنية'}
           >
-            <Wrench class="w-3 h-3" />
-            <span>
+            <Wrench class="w-4 h-4" strokeWidth={1.5} />
+            <span class="tabular-nums">
               {studio.isEnglish
-                ? `Fix ${studio.qcSummary.overlapCount} Overlap${studio.qcSummary.overlapCount === 1 ? '' : 's'}`
+                ? `Fix ${studio.qcSummary.overlapCount} overlaps`
                 : `إصلاح ${studio.qcSummary.overlapCount} تداخل`}
             </span>
           </button>
         {/if}
 
         {#if studio.qcSummary.tooFastCount > 0}
-          <span
+          <bdi
             dir="ltr"
-            class="hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-studio-panel border border-slate-200 dark:border-studio-border text-[10px] font-mono text-amber-500"
-            title={studio.isEnglish ? 'Cues faster than 20 chars/sec' : 'أسطر أسرع من 20 حرف/ثانية'}
+            class="hidden xl:inline-flex items-center gap-1.5 px-2 h-8 rounded-lg bg-warn/8 dark:bg-warn-dark/10 border border-warn/30 dark:border-warn-dark/30 text-xs font-mono tabular-nums text-warn dark:text-warn-dark"
+            title={studio.isEnglish ? 'Cues faster than 20 chars/sec' : 'أسطر أسرع من 20 حرفاً في الثانية'}
           >
-            <AlertTriangle class="w-3 h-3" />
+            <AlertTriangle class="w-4 h-4" strokeWidth={1.5} />
             {studio.qcSummary.tooFastCount} CPS
-          </span>
+          </bdi>
         {/if}
       </div>
     {/if}
 
-    <!-- Live Auto-Save Status -->
-    <div class="hidden xl:flex items-center gap-1 text-[11px] shrink-0">
+    <!-- Quiet Sync Status -->
+    <div class="hidden xl:flex items-center gap-1.5 text-xs shrink-0 text-ink-light-muted dark:text-ink-muted">
       {#if studio.autoSaveFlash}
-        <span class="text-brand-500 font-bold flex items-center gap-1">
-          <Save class="w-3 h-3" />
-          <span>{studio.isEnglish ? 'Saving' : 'حفظ...'}</span>
-        </span>
+        <Save class="w-4 h-4 text-brand-600 dark:text-brand-400" strokeWidth={1.5} />
+        <span class="text-brand-700 dark:text-brand-400">{studio.isEnglish ? 'Saving' : 'حفظ'}</span>
       {:else if studio.activeProject}
-        <span class="text-emerald-500/90 font-bold flex items-center gap-1">
-          <Sparkles class="w-3 h-3" />
-          <span>{studio.isEnglish ? 'SQLite synced' : 'محفوظ تلقائياً'}</span>
-        </span>
+        <span class="w-1.5 h-1.5 rounded-full bg-ok dark:bg-ok-dark"></span>
+        <span>{studio.isEnglish ? 'Saved' : 'محفوظ'}</span>
       {/if}
     </div>
   </div>
 
   <!-- End: Undo/Redo, Timing Tools, Find & Replace, Add Cue -->
-  <div class="flex items-center gap-1.5 shrink-0">
-    <div class="inline-flex rounded-lg border border-slate-200 dark:border-studio-border bg-slate-100 dark:bg-studio-bg p-0.5">
+  <div class="flex items-center gap-2 shrink-0">
+    <div class="inline-flex rounded-lg border border-studio-light-border dark:border-studio-border bg-studio-light-panel dark:bg-studio-bg p-0.5">
       <button
         type="button"
         onclick={() => studio.undo()}
         disabled={!studio.canUndo}
-        class="p-1 rounded-md text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-studio-elevated disabled:opacity-30 transition"
+        class="h-7 w-7 rounded-md flex items-center justify-center text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-chrome dark:hover:bg-studio-elevated hover:text-ink-light dark:hover:text-ink disabled:opacity-30 transition-colors duration-150"
         title={studio.isEnglish ? 'Undo (Ctrl+Z)' : 'تراجع (Ctrl+Z)'}
         aria-label="Undo"
       >
-        <Undo2 class="w-3.5 h-3.5" />
+        <Undo2 class="w-4 h-4 icon-directional" strokeWidth={1.5} />
       </button>
       <button
         type="button"
         onclick={() => studio.redo()}
         disabled={!studio.canRedo}
-        class="p-1 rounded-md text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-studio-elevated disabled:opacity-30 transition"
+        class="h-7 w-7 rounded-md flex items-center justify-center text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-chrome dark:hover:bg-studio-elevated hover:text-ink-light dark:hover:text-ink disabled:opacity-30 transition-colors duration-150"
         title={studio.isEnglish ? 'Redo (Ctrl+Y)' : 'إعادة (Ctrl+Y)'}
         aria-label="Redo"
       >
-        <Redo2 class="w-3.5 h-3.5" />
+        <Redo2 class="w-4 h-4 icon-directional" strokeWidth={1.5} />
       </button>
     </div>
 
@@ -152,24 +147,24 @@
       <button
         type="button"
         onclick={() => (toolsOpen = !toolsOpen)}
-        class="px-2.5 py-1 rounded-lg text-xs font-bold border border-slate-200 dark:border-studio-border bg-slate-100 dark:bg-studio-panel hover:bg-slate-200 dark:hover:bg-studio-elevated text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition"
+        class="btn-secondary h-8 px-3 rounded-lg text-[13px] font-medium flex items-center gap-2"
       >
-        <Clock class="w-3.5 h-3.5 text-brand-500" />
+        <Clock class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
         <span class="hidden sm:inline">{studio.isEnglish ? 'Timing' : 'التوقيت'}</span>
       </button>
 
       {#if toolsOpen}
-        <div class="absolute end-0 mt-1.5 w-72 rounded-xl bg-white dark:bg-studio-panel border border-slate-200 dark:border-studio-border-strong shadow-2xl p-2.5 z-50 text-xs space-y-2.5">
-          <div>
-            <div class="text-[11px] font-bold text-slate-400 uppercase mb-1.5">
-              {studio.isEnglish ? 'Shift All Cues' : 'إزاحة جميع الأسطر'}
+        <div class="studio-popover absolute end-0 mt-2 w-72 rounded-xl p-3 z-50 text-[13px] space-y-3">
+          <div class="space-y-2">
+            <div class="text-xs font-medium text-ink-light-muted dark:text-ink-muted">
+              {studio.isEnglish ? 'Shift all cues' : 'إزاحة جميع الأسطر'}
             </div>
             <div dir="ltr" class="grid grid-cols-4 gap-1">
               {#each [-0.5, -0.1, 0.1, 0.5] as d (d)}
                 <button
                   type="button"
                   onclick={() => studio.shiftAllCues(d)}
-                  class="py-1 rounded-lg bg-slate-100 dark:bg-studio-elevated hover:bg-brand-600 hover:text-white font-mono text-xs transition"
+                  class="btn-secondary h-8 rounded-lg font-mono text-xs tabular-nums"
                 >
                   {d > 0 ? `+${d}s` : `${d}s`}
                 </button>
@@ -177,9 +172,9 @@
             </div>
           </div>
 
-          <div class="border-t border-slate-200 dark:border-studio-border pt-2 space-y-2">
-            <div class="text-[11px] font-bold text-slate-400 uppercase">
-              {studio.isEnglish ? 'Shift Range (#from → #to)' : 'إزاحة نطاق محدد (من ← إلى)'}
+          <div class="border-t border-studio-light-border dark:border-studio-border pt-3 space-y-2">
+            <div class="text-xs font-medium text-ink-light-muted dark:text-ink-muted">
+              {studio.isEnglish ? 'Shift range' : 'إزاحة نطاق محدد'}
             </div>
             <div dir="ltr" class="flex items-center gap-1">
               <input
@@ -187,31 +182,31 @@
                 min="1"
                 bind:value={studio.rangeFrom}
                 placeholder="from"
-                class="w-16 px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-studio-bg border border-slate-200 dark:border-studio-border font-mono text-xs text-center focus:outline-none focus:border-brand-500 select-text"
+                class="w-16 h-8 px-2 rounded-lg bg-studio-light-bg dark:bg-studio-bg border border-studio-light-border dark:border-studio-border font-mono text-xs tabular-nums text-center text-ink-light dark:text-ink focus:outline-none focus:border-brand-500 select-text"
               />
               <button
                 type="button"
                 onclick={() => studio.fillRangeFromSelection('from')}
-                class="px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-studio-elevated hover:bg-brand-600 hover:text-white font-mono text-xs"
-                title="Use selected cue"
+                class="btn-secondary h-8 px-2 rounded-lg font-mono text-xs"
+                title={studio.isEnglish ? 'Use selected cue' : 'استخدام السطر المحدد'}
               >
-                ⇤
+                In
               </button>
-              <span class="text-slate-400">→</span>
+              <span class="text-ink-light-muted dark:text-ink-muted">–</span>
               <button
                 type="button"
                 onclick={() => studio.fillRangeFromSelection('to')}
-                class="px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-studio-elevated hover:bg-brand-600 hover:text-white font-mono text-xs"
-                title="Use selected cue"
+                class="btn-secondary h-8 px-2 rounded-lg font-mono text-xs"
+                title={studio.isEnglish ? 'Use selected cue' : 'استخدام السطر المحدد'}
               >
-                ⇥
+                Out
               </button>
               <input
                 type="number"
                 min="1"
                 bind:value={studio.rangeTo}
                 placeholder="to"
-                class="w-16 px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-studio-bg border border-slate-200 dark:border-studio-border font-mono text-xs text-center focus:outline-none focus:border-brand-500 select-text"
+                class="w-16 h-8 px-2 rounded-lg bg-studio-light-bg dark:bg-studio-bg border border-studio-light-border dark:border-studio-border font-mono text-xs tabular-nums text-center text-ink-light dark:text-ink focus:outline-none focus:border-brand-500 select-text"
               />
             </div>
 
@@ -219,14 +214,14 @@
               type="text"
               dir="ltr"
               bind:value={studio.rangeDelta}
-              placeholder="e.g. 500ms or -0.5s"
+              placeholder="500ms or -0.5s"
               onkeydown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   studio.applyRangeShift();
                 }
               }}
-              class="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-studio-bg border border-slate-200 dark:border-studio-border font-mono text-xs text-center focus:outline-none focus:border-brand-500 select-text"
+              class="w-full h-8 px-2 rounded-lg bg-studio-light-bg dark:bg-studio-bg border border-studio-light-border dark:border-studio-border font-mono text-xs tabular-nums text-center text-ink-light dark:text-ink focus:outline-none focus:border-brand-500 select-text"
             />
 
             <div dir="ltr" class="grid grid-cols-4 gap-1">
@@ -234,7 +229,7 @@
                 <button
                   type="button"
                   onclick={() => (studio.rangeDelta = preset)}
-                  class="py-1 rounded-md bg-slate-100 dark:bg-studio-elevated hover:bg-brand-600 hover:text-white font-mono text-[11px] transition"
+                  class="btn-secondary h-7 rounded-md font-mono text-xs tabular-nums"
                 >
                   {preset.endsWith('ms') ? preset : (preset.startsWith('-') ? preset : '+' + preset) + 's'}
                 </button>
@@ -242,19 +237,19 @@
             </div>
 
             {#if studio.rangeShiftMsg}
-              <div class="text-[11px] font-bold text-emerald-500">{studio.rangeShiftMsg}</div>
+              <div class="text-xs font-medium text-ok dark:text-ok-dark">{studio.rangeShiftMsg}</div>
             {:else if studio.rangeShiftPreview.ready}
               {@const p = studio.rangeShiftPreview}
-              <div class="text-[11px] space-y-0.5 text-slate-400">
-                <div dir="ltr" class="font-mono text-slate-300">
+              <div class="text-xs space-y-1 text-ink-light-muted dark:text-ink-muted">
+                <div dir="ltr" class="font-mono tabular-nums text-ink-light-secondary dark:text-ink-secondary">
                   #{p.bounds.from}–#{p.bounds.to} ({p.delta > 0 ? '+' : ''}{p.delta.toFixed(3)}s)
                 </div>
-                <div dir="ltr" class="font-mono">
+                <div dir="ltr" class="font-mono tabular-nums">
                   {formatSeconds(p.before)} → {formatSeconds(p.after)}
                 </div>
                 {#if p.overlap}
-                  <div class="text-amber-500 font-bold">
-                    {studio.isEnglish ? 'May overlap neighbor cues' : 'قد يتداخل مع الأسطر المجاورة'}
+                  <div class="text-warn dark:text-warn-dark font-medium">
+                    {studio.isEnglish ? 'May overlap adjacent cues' : 'قد يتداخل مع الأسطر المجاورة'}
                   </div>
                 {/if}
               </div>
@@ -264,9 +259,9 @@
               type="button"
               onclick={() => studio.applyRangeShift()}
               disabled={!studio.rangeShiftPreview.ready}
-              class="w-full py-1.5 rounded-lg bg-brand-600 hover:bg-brand-500 disabled:opacity-40 text-white font-bold text-xs transition"
+              class="btn-primary w-full h-8 rounded-lg font-medium text-xs disabled:opacity-40"
             >
-              {studio.isEnglish ? 'Apply Range Shift' : 'تطبيق على النطاق'}
+              {studio.isEnglish ? 'Apply range shift' : 'تطبيق على النطاق'}
             </button>
           </div>
         </div>
@@ -277,12 +272,12 @@
     <button
       type="button"
       onclick={() => studio.toggleFindReplace()}
-      class="px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition {studio.findReplaceOpen
-        ? 'bg-brand-600 border-brand-600 text-white'
-        : 'bg-slate-100 dark:bg-studio-panel hover:bg-slate-200 dark:hover:bg-studio-elevated text-slate-700 dark:text-slate-200 border-slate-200 dark:border-studio-border'}"
-      title={studio.isEnglish ? 'Find & Replace (Ctrl+F)' : 'بحث واستبدال (Ctrl+F)'}
+      class="h-8 px-3 rounded-lg text-[13px] font-medium border flex items-center gap-2 transition-colors duration-150 {studio.findReplaceOpen
+        ? 'studio-active-surface border-brand-600/50 dark:border-brand-500/50 text-ink-light dark:text-ink'
+        : 'border-studio-light-border dark:border-studio-border text-ink-light-secondary dark:text-ink-secondary hover:bg-studio-light-panel dark:hover:bg-studio-elevated'}"
+      title={studio.isEnglish ? 'Find and replace (Ctrl+F)' : 'بحث واستبدال (Ctrl+F)'}
     >
-      <Replace class="w-3.5 h-3.5" />
+      <Replace class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
       <span class="hidden sm:inline">{studio.isEnglish ? 'Replace' : 'استبدال'}</span>
     </button>
 
@@ -290,9 +285,9 @@
     <button
       type="button"
       onclick={() => studio.addNewCueAtEnd()}
-      class="px-2.5 py-1 rounded-lg text-xs font-bold bg-brand-500/12 hover:bg-brand-500/20 text-brand-600 dark:text-brand-400 border border-brand-500/25 flex items-center gap-1 transition"
+      class="btn-secondary h-8 px-3 rounded-lg text-[13px] font-medium flex items-center gap-1.5"
     >
-      <Plus class="w-3.5 h-3.5" />
+      <Plus class="w-4 h-4 text-ink-light-muted dark:text-ink-muted" strokeWidth={1.5} />
       <span>{studio.isEnglish ? 'Cue' : 'سطر'}</span>
     </button>
   </div>
@@ -300,47 +295,47 @@
 
 <!-- FIND & REPLACE INLINE BAR -->
 {#if studio.findReplaceOpen}
-  <div class="shrink-0 border-b border-studio-light-border dark:border-studio-border bg-slate-50/90 dark:bg-studio-panel px-3 py-2 z-10">
-    <div class="max-w-5xl mx-auto flex flex-wrap items-center gap-2 text-xs">
+  <div class="shrink-0 border-b border-studio-light-border dark:border-studio-border bg-studio-light-panel dark:bg-studio-panel px-4 py-2 z-10">
+    <div class="max-w-5xl mx-auto flex flex-wrap items-center gap-2 text-[13px]">
       <input
         bind:this={findInput}
         type="text"
         value={studio.findText}
         oninput={(e) => studio.setFindText(e.currentTarget.value)}
-        dir="auto"
-        placeholder={studio.isEnglish ? 'Find...' : 'البحث عن...'}
-        class="w-44 bg-white dark:bg-studio-bg border border-slate-200 dark:border-studio-border rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-brand-500 select-text"
+        dir={studio.findText.trim() ? 'auto' : studio.isEnglish ? 'ltr' : 'rtl'}
+        placeholder={studio.isEnglish ? 'Find' : 'بحث'}
+        class="w-44 h-8 bg-studio-light-chrome dark:bg-studio-bg border border-studio-light-border dark:border-studio-border rounded-lg px-3 text-[13px] text-ink-light dark:text-ink focus:outline-none focus:border-brand-500 select-text"
       />
       <input
         type="text"
         bind:value={studio.replaceText}
-        dir="auto"
-        placeholder={studio.isEnglish ? 'Replace with...' : 'استبدال بـ...'}
-        class="w-44 bg-white dark:bg-studio-bg border border-slate-200 dark:border-studio-border rounded-lg px-2.5 py-1 text-xs focus:outline-none focus:border-brand-500 select-text"
+        dir={studio.replaceText.trim() ? 'auto' : studio.isEnglish ? 'ltr' : 'rtl'}
+        placeholder={studio.isEnglish ? 'Replace with' : 'استبدال بـ'}
+        class="w-44 h-8 bg-studio-light-chrome dark:bg-studio-bg border border-studio-light-border dark:border-studio-border rounded-lg px-3 text-[13px] text-ink-light dark:text-ink focus:outline-none focus:border-brand-500 select-text"
       />
 
-      <label class="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
-        <input type="checkbox" bind:checked={studio.findCaseSensitive} class="rounded text-brand-600" />
-        <span dir="ltr" class="font-mono font-bold">Aa</span>
+      <label class="flex items-center gap-1.5 text-xs text-ink-light-secondary dark:text-ink-secondary cursor-pointer">
+        <input type="checkbox" bind:checked={studio.findCaseSensitive} class="rounded" />
+        <bdi dir="ltr" class="font-mono font-medium">Aa</bdi>
       </label>
 
-      <label class="flex items-center gap-1 text-slate-600 dark:text-slate-300 cursor-pointer">
-        <input type="checkbox" bind:checked={studio.findWholeWord} class="rounded text-brand-600" />
+      <label class="flex items-center gap-1.5 text-xs text-ink-light-secondary dark:text-ink-secondary cursor-pointer">
+        <input type="checkbox" bind:checked={studio.findWholeWord} class="rounded" />
         <span>{studio.isEnglish ? 'Whole word' : 'كلمة كاملة'}</span>
       </label>
 
       {#if studio.findText}
-        <span class="px-2 py-0.5 rounded-md font-bold {studio.findReplaceStats.matches > 0 ? 'bg-brand-500/15 text-brand-500' : 'text-slate-400'}">
+        <span class="text-xs font-mono tabular-nums {studio.findReplaceStats.matches > 0 ? 'text-brand-700 dark:text-brand-400 font-medium' : 'text-ink-light-muted dark:text-ink-muted'}">
           {studio.findReplaceStats.label}
         </span>
       {/if}
 
-      <div class="flex items-center gap-1.5 ms-auto">
+      <div class="flex items-center gap-2 ms-auto">
         <button
           type="button"
           onclick={() => studio.showFindMatches()}
           disabled={!studio.findText}
-          class="px-2.5 py-1 rounded-lg font-bold bg-white dark:bg-studio-elevated border border-slate-200 dark:border-studio-border-strong disabled:opacity-40 transition"
+          class="btn-secondary h-8 px-3 rounded-lg text-xs font-medium disabled:opacity-40"
         >
           {studio.isEnglish ? 'Filter' : 'تصفية'}
         </button>
@@ -348,22 +343,22 @@
           type="button"
           onclick={() => studio.replaceAllMatches()}
           disabled={studio.findReplaceStats.matches === 0}
-          class="px-2.5 py-1 rounded-lg font-bold bg-brand-600 hover:bg-brand-500 text-white disabled:opacity-40 transition"
+          class="btn-primary h-8 px-3 rounded-lg text-xs font-medium disabled:opacity-40"
         >
-          {studio.isEnglish ? 'Replace All' : 'استبدال الكل'}
+          {studio.isEnglish ? 'Replace all' : 'استبدال الكل'}
         </button>
         <button
           type="button"
           onclick={() => studio.closeFindReplace()}
-          class="p-1 rounded-lg text-slate-400 hover:text-red-500 transition"
+          class="h-8 w-8 rounded-lg flex items-center justify-center text-ink-light-muted dark:text-ink-muted hover:text-ink-light dark:hover:text-ink transition-colors duration-150"
           aria-label="Close find and replace"
         >
-          <X class="w-4 h-4" />
+          <X class="w-4 h-4" strokeWidth={1.5} />
         </button>
       </div>
 
       {#if studio.replaceFlashMsg}
-        <span class="w-full text-[11px] font-bold text-emerald-500">{studio.replaceFlashMsg}</span>
+        <span class="w-full text-xs font-medium text-ok dark:text-ok-dark">{studio.replaceFlashMsg}</span>
       {/if}
     </div>
   </div>

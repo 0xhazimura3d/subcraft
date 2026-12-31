@@ -3,8 +3,8 @@
 use crate::audio_dsp::{enhance_in_place, AdaptiveEqPlan, EnhanceParams};
 use crate::batch::{BatchRunOptions, BatchRunner};
 use crate::db::{
-    BatchItem, Database, ProjectBundle, ProjectExportRecord, ProjectMeta, VersionMeta,
-    VersionRecord,
+    BatchItem, Database, ProjectBundle, ProjectExportRecord, ProjectMeta, TtsAudioVersion,
+    TtsProjectPayload, VersionMeta, VersionRecord,
 };
 use crate::dialects::{list_dialects, DialectInfo};
 use crate::logs::{current_rss_mb, LogEntry, LogStore, TelemetrySnapshot};
@@ -19,6 +19,18 @@ use crate::srt::{
     cues_to_srt, cues_to_txt, cues_to_vtt, normalize_cues_for_youtube, parse_srt,
     resolve_versioned_path, SubtitleCue,
 };
+use crate::tts::{
+    cleanup_stale_previews, delete_engine_files, delete_voice_files, inspect_tts_catalog,
+    previews_dir, synthesize_to_wav_blocking, takes_dir, takes_root_dir, TtsCatalogResponse,
+    TtsDownloadEvent, TtsDownloadManager, TtsSynthesizeOptions, TtsSynthesizeResult,
+};
+use crate::tts_chatterbox::ChatterboxEngine;
+use crate::tts_kokoro::KokoroEngine;
+use crate::tts_neutts::NeuTtsEngine;
+use crate::tts_orpheus::OrpheusEngine;
+use crate::tts_pocket::PocketEngine;
+use crate::tts_qwen3::Qwen3Engine;
+use crate::tts_supertonic::SupertonicEngine;
 use crate::whisper_engine::{
     TranscribeEvent, TranscribeOptions, TranscriptionResult, WhisperEngine,
 };
@@ -36,9 +48,18 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub models_dir: PathBuf,
     pub peaks_dir: PathBuf,
+    pub tts_dir: PathBuf,
     pub db: Arc<Database>,
     pub whisper: Arc<WhisperEngine>,
     pub downloads: Arc<DownloadManager>,
+    pub tts_downloads: Arc<TtsDownloadManager>,
+    pub supertonic: Arc<SupertonicEngine>,
+    pub chatterbox: Arc<ChatterboxEngine>,
+    pub kokoro: Arc<KokoroEngine>,
+    pub pocket: Arc<PocketEngine>,
+    pub qwen3: Arc<Qwen3Engine>,
+    pub orpheus: Arc<OrpheusEngine>,
+    pub neutts: Arc<NeuTtsEngine>,
     pub batch: Arc<BatchRunner>,
     pub logs: Arc<LogStore>,
     pub media_server: Arc<MediaServer>,
@@ -102,10 +123,10 @@ pub fn cancel_model_download(model_id: String, state: State<'_, AppState>) -> bo
 #[tauri::command]
 pub fn delete_model(model_id: String, state: State<'_, AppState>) -> Result<(), String> {
     let (loaded_id, _) = state.whisper.loaded_model_info();
-    if loaded_id.as_deref() == Some(model_id.as_str()) {
-        if !state.whisper.unload_model(&state.logs) {
-            return Err("لا يمكن حذف النموذج أثناء استخدامه في التفريغ".into());
-        }
+    if loaded_id.as_deref() == Some(model_id.as_str())
+        && !state.whisper.unload_model(&state.logs)
+    {
+        return Err("لا يمكن حذف النموذج أثناء استخدامه في التفريغ".into());
     }
     delete_model_file(&state.models_dir, &model_id)?;
     state
@@ -342,6 +363,526 @@ pub async fn export_enhanced_audio(
     .map_err(|e| e.to_string())?
 }
 
+// -----------------------------------------------------------------------------
+// Offline Piper Neural TTS Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn tts_get_catalog(state: State<'_, AppState>) -> Result<TtsCatalogResponse, String> {
+    let tts_dir = state.tts_dir.clone();
+    tokio::task::spawn_blocking(move || inspect_tts_catalog(&tts_dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn tts_install_engine(
+    engine_id: String,
+    on_event: Channel<TtsDownloadEvent>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.logs.log(
+        "TTS",
+        "INFO",
+        format!("Installing TTS engine '{engine_id}'..."),
+    );
+    let res = state
+        .tts_downloads
+        .install_engine(&engine_id, &state.tts_dir, on_event)
+        .await;
+    match &res {
+        Ok(p) => state.logs.log(
+            "TTS",
+            "SUCCESS",
+            format!("TTS engine '{engine_id}' ready at {}", p.display()),
+        ),
+        Err(e) if e == "cancelled" => state.logs.log(
+            "TTS",
+            "WARN",
+            format!("TTS engine '{engine_id}' download cancelled"),
+        ),
+        Err(e) => state.logs.log(
+            "TTS",
+            "ERROR",
+            format!("TTS engine '{engine_id}' install failed: {e}"),
+        ),
+    };
+    res.map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn tts_delete_engine(
+    engine_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tts_dir = state.tts_dir.clone();
+    let supertonic = Arc::clone(&state.supertonic);
+    let chatterbox = Arc::clone(&state.chatterbox);
+    let kokoro = Arc::clone(&state.kokoro);
+    let pocket = Arc::clone(&state.pocket);
+    let qwen3 = Arc::clone(&state.qwen3);
+    let orpheus = Arc::clone(&state.orpheus);
+    let neutts = Arc::clone(&state.neutts);
+    let id_clone = engine_id.clone();
+    tokio::task::spawn_blocking(move || {
+        delete_engine_files(
+            &tts_dir,
+            &id_clone,
+            &supertonic,
+            &chatterbox,
+            &kokoro,
+            &pocket,
+            &qwen3,
+            &orpheus,
+            &neutts,
+        )
+    })
+        .await
+        .map_err(|e| e.to_string())??;
+    state.logs.log(
+        "TTS",
+        "INFO",
+        format!("Removed TTS engine '{engine_id}' files from disk"),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_install_runtime(
+    on_event: Channel<TtsDownloadEvent>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state
+        .logs
+        .log("TTS", "INFO", "Starting Piper TTS runtime download...");
+    let res = state
+        .tts_downloads
+        .install_runtime(&state.tts_dir, on_event)
+        .await;
+    match &res {
+        Ok(p) => state.logs.log(
+            "TTS",
+            "SUCCESS",
+            format!("Piper TTS runtime ready at {}", p.display()),
+        ),
+        Err(e) if e == "cancelled" => state
+            .logs
+            .log("TTS", "WARN", "Piper TTS runtime download cancelled"),
+        Err(e) => state.logs.log(
+            "TTS",
+            "ERROR",
+            format!("Piper TTS runtime install failed: {e}"),
+        ),
+    };
+    res.map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn tts_cancel_download(item_id: String, state: State<'_, AppState>) -> bool {
+    state.tts_downloads.cancel(&item_id)
+}
+
+#[tauri::command]
+pub async fn tts_download_voice(
+    voice_id: String,
+    on_event: Channel<TtsDownloadEvent>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    state.logs.log(
+        "TTS",
+        "INFO",
+        format!("Downloading Piper voice '{voice_id}'..."),
+    );
+    let res = state
+        .tts_downloads
+        .download_voice(&voice_id, &state.tts_dir, on_event)
+        .await;
+    match &res {
+        Ok(p) => state.logs.log(
+            "TTS",
+            "SUCCESS",
+            format!("Downloaded Piper voice '{voice_id}' to {}", p.display()),
+        ),
+        Err(e) if e == "cancelled" => state.logs.log(
+            "TTS",
+            "WARN",
+            format!("Cancelled Piper voice download '{voice_id}'"),
+        ),
+        Err(e) => state.logs.log(
+            "TTS",
+            "ERROR",
+            format!("Piper voice download failed for '{voice_id}': {e}"),
+        ),
+    };
+    res.map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn tts_delete_voice(
+    voice_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let tts_dir = state.tts_dir.clone();
+    let id_clone = voice_id.clone();
+    tokio::task::spawn_blocking(move || delete_voice_files(&tts_dir, &id_clone))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.logs.log(
+        "TTS",
+        "INFO",
+        format!("Deleted Piper voice '{voice_id}' from disk"),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tts_synthesize_preview(
+    app: AppHandle,
+    options: TtsSynthesizeOptions,
+    project_id: Option<String>,
+    label: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<TtsSynthesizeResult, String> {
+    let tts_dir = state.tts_dir.clone();
+    let logs = Arc::clone(&state.logs);
+    let db = Arc::clone(&state.db);
+    let media_server = Arc::clone(&state.media_server);
+    let supertonic = Arc::clone(&state.supertonic);
+    let chatterbox = Arc::clone(&state.chatterbox);
+    let kokoro = Arc::clone(&state.kokoro);
+    let pocket = Arc::clone(&state.pocket);
+    let qwen3 = Arc::clone(&state.qwen3);
+    let orpheus = Arc::clone(&state.orpheus);
+    let neutts = Arc::clone(&state.neutts);
+
+    tokio::task::spawn_blocking(move || {
+        let output_path = if let Some(ref pid) = project_id {
+            let dir = takes_dir(&tts_dir, pid);
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join(format!("take_{}.wav", uuid::Uuid::new_v4().simple()))
+        } else {
+            cleanup_stale_previews(&tts_dir, 4);
+            previews_dir(&tts_dir).join(format!("voiceover_{}.wav", uuid::Uuid::new_v4()))
+        };
+
+        let mut res = synthesize_to_wav_blocking(
+            &tts_dir,
+            &supertonic,
+            &chatterbox,
+            &kokoro,
+            &pocket,
+            &qwen3,
+            &orpheus,
+            &neutts,
+            &options,
+            &output_path,
+        )?;
+        allow_media_path(&app, &output_path);
+        let media_url = media_server.register_file(&output_path);
+        res.media_url = media_url.clone();
+
+        if let Some(ref pid) = project_id {
+            let snapshot = TtsProjectPayload {
+                text: options.text.clone(),
+                engine_id: options.engine_id.clone(),
+                voice_id: options.voice_id.clone(),
+                language: Some(options.language.clone()),
+                speed: options.speed,
+                pitch_semitones: options.pitch_semitones,
+                noise_scale: options.noise_scale,
+                quality_steps: Some(options.quality_steps),
+                sentence_silence: options.sentence_silence,
+                apply_enhance: options.enhance.is_some(),
+                reference_audio_path: options.reference_audio_path.clone(),
+                emotion: options.emotion.clone(),
+                last_preview_path: Some(res.output_path.clone()),
+            };
+            match db.create_tts_version(
+                pid,
+                label.as_deref(),
+                &res.output_path,
+                res.sample_rate,
+                res.channels,
+                res.duration_secs,
+                res.elapsed_ms,
+                res.enhanced,
+                &snapshot,
+            ) {
+                Ok(mut ver) => {
+                    ver.media_url = media_url;
+                    res.version = Some(ver);
+                }
+                Err(e) => {
+                    logs.log(
+                        "TTS",
+                        "WARN",
+                        format!("Failed to record TTS audio version for project '{pid}': {e}"),
+                    );
+                }
+            }
+        }
+
+        logs.log(
+            "TTS",
+            "SUCCESS",
+            format!(
+                "Synthesized take ({}, lang={}, {:.2}s, {} Hz, enhanced={}) in {} ms",
+                options.voice_id,
+                options.language,
+                res.duration_secs,
+                res.sample_rate,
+                res.enhanced,
+                res.elapsed_ms
+            ),
+        );
+        Ok(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_tts_versions(
+    app: AppHandle,
+    project_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<TtsAudioVersion>, String> {
+    let db = Arc::clone(&state.db);
+    let media_server = Arc::clone(&state.media_server);
+    let mut versions = tokio::task::spawn_blocking(move || db.list_tts_versions(&project_id))
+        .await
+        .map_err(|e| e.to_string())??;
+    for v in &mut versions {
+        let p = Path::new(&v.audio_path);
+        if p.is_file() {
+            allow_media_path(&app, p);
+            v.media_url = media_server.register_file(p);
+        }
+    }
+    Ok(versions)
+}
+
+#[tauri::command]
+pub fn set_active_tts_version(
+    project_id: String,
+    version_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.db.set_active_tts_version(&project_id, &version_id)
+}
+
+#[tauri::command]
+pub fn rename_tts_version(
+    version_id: String,
+    label: String,
+    notes: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .db
+        .rename_tts_version(&version_id, &label, notes.as_deref())
+}
+
+#[tauri::command]
+pub fn toggle_pin_tts_version(
+    version_id: String,
+    pinned: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.db.toggle_pin_tts_version(&version_id, pinned)
+}
+
+#[tauri::command]
+pub fn delete_tts_version(
+    project_id: String,
+    version_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let (deleted_path, next_active) = state.db.delete_tts_version(&project_id, &version_id)?;
+    if let Some(path_str) = deleted_path {
+        let p = PathBuf::from(&path_str);
+        // Only remove files stored inside our managed `<tts_dir>/takes/` directory
+        if let (Ok(canon_p), Ok(canon_root)) = (
+            std::fs::canonicalize(&p),
+            std::fs::canonicalize(takes_root_dir(&state.tts_dir)),
+        ) {
+            if canon_p.starts_with(&canon_root) && canon_p.is_file() {
+                let _ = std::fs::remove_file(canon_p);
+            }
+        }
+    }
+    Ok(next_active)
+}
+
+#[tauri::command]
+pub async fn export_tts_version_file(
+    version_id: String,
+    output_path: String,
+    project_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ProjectExportRecord, String> {
+    let db = Arc::clone(&state.db);
+    let logs = Arc::clone(&state.logs);
+    tokio::task::spawn_blocking(move || {
+        let ver = db
+            .get_tts_version(&version_id)?
+            .ok_or_else(|| "الإصدار الصوتي غير موجود".to_string())?;
+        let src = PathBuf::from(&ver.audio_path);
+        if !src.is_file() {
+            return Err("ملف الصوت المحفوظ لهذا الإصدار مفقود من القرص".into());
+        }
+        let dst = PathBuf::from(&output_path);
+        if paths_point_to_same_file(&src, &dst) {
+            return Err("مسار الحفظ يطابق ملف النسخة الأصلية؛ اختر مساراً آخر".into());
+        }
+        if let Some(parent) = dst.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("تعذر إنشاء مجلد الحفظ: {e}"))?;
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dst = dst.with_file_name(format!(
+            ".{}.{}.{}.tmp.wav",
+            dst.file_name().and_then(|n| n.to_str()).unwrap_or("take"),
+            std::process::id(),
+            nonce
+        ));
+        std::fs::copy(&src, &tmp_dst).map_err(|e| format!("فشل نسخ ملف الصوت: {e}"))?;
+        #[cfg(windows)]
+        if dst.exists() {
+            let _ = std::fs::remove_file(&dst);
+        }
+        if let Err(e) = std::fs::rename(&tmp_dst, &dst) {
+            let _ = std::fs::remove_file(&tmp_dst);
+            return Err(format!("فشل حفظ ملف الصوت النهائي: {e}"));
+        }
+        let pid = project_id.unwrap_or(ver.project_id);
+        let record = db.record_project_export(&pid, &output_path, "wav", 0)?;
+        logs.log(
+            "TTS",
+            "SUCCESS",
+            format!(
+                "Exported saved take v{} ('{}') to '{}'",
+                ver.version_number,
+                ver.label,
+                dst.display()
+            ),
+        );
+        Ok(record)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTtsProjectArgs {
+    pub title: String,
+    pub payload: TtsProjectPayload,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveTtsProjectArgs {
+    pub project_id: String,
+    pub title: Option<String>,
+    pub payload: TtsProjectPayload,
+    pub duration_secs: Option<f64>,
+}
+
+#[tauri::command]
+pub fn create_tts_project(
+    args: CreateTtsProjectArgs,
+    state: State<'_, AppState>,
+) -> Result<ProjectMeta, String> {
+    state.db.create_tts_project(&args.title, &args.payload)
+}
+
+#[tauri::command]
+pub fn save_tts_project(
+    args: SaveTtsProjectArgs,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.db.save_tts_project(
+        &args.project_id,
+        args.title.as_deref(),
+        &args.payload,
+        args.duration_secs,
+    )
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsExportCommandResult {
+    #[serde(flatten)]
+    pub synthesis: TtsSynthesizeResult,
+    pub export_record: Option<ProjectExportRecord>,
+}
+
+#[tauri::command]
+pub async fn tts_export_audio(
+    options: TtsSynthesizeOptions,
+    output_path: String,
+    project_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<TtsExportCommandResult, String> {
+    let tts_dir = state.tts_dir.clone();
+    let logs = Arc::clone(&state.logs);
+    let db = Arc::clone(&state.db);
+    let supertonic = Arc::clone(&state.supertonic);
+    let chatterbox = Arc::clone(&state.chatterbox);
+    let kokoro = Arc::clone(&state.kokoro);
+    let pocket = Arc::clone(&state.pocket);
+    let qwen3 = Arc::clone(&state.qwen3);
+    let orpheus = Arc::clone(&state.orpheus);
+    let neutts = Arc::clone(&state.neutts);
+
+    tokio::task::spawn_blocking(move || {
+        let dst = PathBuf::from(&output_path);
+        let res = synthesize_to_wav_blocking(
+            &tts_dir,
+            &supertonic,
+            &chatterbox,
+            &kokoro,
+            &pocket,
+            &qwen3,
+            &orpheus,
+            &neutts,
+            &options,
+            &dst,
+        )?;
+        let export_record = if let Some(pid) = project_id {
+            db.record_project_export(&pid, &res.output_path, "wav", 0)
+                .ok()
+        } else {
+            None
+        };
+        logs.log(
+            "TTS",
+            "SUCCESS",
+            format!(
+                "Exported TTS voiceover '{}' (engine={}, voice={}, {:.2}s, enhanced={}) in {} ms",
+                dst.display(),
+                options.engine_id.as_deref().unwrap_or("auto"),
+                options.voice_id,
+                res.duration_secs,
+                res.enhanced,
+                res.elapsed_ms
+            ),
+        );
+        Ok(TtsExportCommandResult {
+            synthesis: res,
+            export_record,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn transcribe_file_stream(
     app: AppHandle,
@@ -421,14 +962,22 @@ pub async fn load_project(
     state: State<'_, AppState>,
 ) -> Result<Option<ProjectBundle>, String> {
     let db = Arc::clone(&state.db);
-    let bundle = tokio::task::spawn_blocking(move || db.load_project_bundle(&project_id))
+    let media_server = Arc::clone(&state.media_server);
+    let mut bundle = tokio::task::spawn_blocking(move || db.load_project_bundle(&project_id))
         .await
         .map_err(|e| e.to_string())??;
-    if let Some(ref b) = bundle {
+    if let Some(ref mut b) = bundle {
         if let Some(ref mp) = b.project.media_path {
             let p = Path::new(mp);
             if p.is_file() {
                 allow_media_path(&app, p);
+            }
+        }
+        for v in &mut b.tts_versions {
+            let p = Path::new(&v.audio_path);
+            if p.is_file() {
+                allow_media_path(&app, p);
+                v.media_url = media_server.register_file(p);
             }
         }
     }
@@ -492,7 +1041,12 @@ pub async fn delete_project_export(
 
 #[tauri::command]
 pub fn delete_project(project_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.db.delete_project(&project_id)
+    state.db.delete_project(&project_id)?;
+    let tdir = takes_dir(&state.tts_dir, &project_id);
+    if tdir.is_dir() {
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+    Ok(())
 }
 
 #[tauri::command]

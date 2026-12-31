@@ -21,6 +21,13 @@ import type {
   SpeedPreset,
   TelemetrySnapshot,
   TranscribeEvent,
+  TtsAudioVersion,
+  TtsCatalogResponse,
+  TtsDownloadEvent,
+  TtsExportResult,
+  TtsProjectPayload,
+  TtsSynthesizeOptions,
+  TtsSynthesizeResult,
   VersionMeta,
   VersionRecord,
   WaveformPeaksData,
@@ -104,7 +111,7 @@ export async function pickExportSavePath(
 export async function pickWavSavePath(defaultPath: string): Promise<string | null> {
   return saveDialog({
     defaultPath,
-    filters: [{ name: 'WAV Audio (32-bit Float)', extensions: ['wav'] }],
+    filters: [{ name: 'WAV Audio (.wav)', extensions: ['wav'] }],
   });
 }
 
@@ -241,6 +248,123 @@ export async function exportEnhancedAudio(args: {
   params: EnhanceParams;
 }): Promise<EnhanceExportResult> {
   return invoke<EnhanceExportResult>('export_enhanced_audio', args);
+}
+
+// -----------------------------------------------------------------------------
+// Offline Piper Neural TTS
+// -----------------------------------------------------------------------------
+
+export async function ttsGetCatalog(): Promise<TtsCatalogResponse> {
+  return invoke<TtsCatalogResponse>('tts_get_catalog');
+}
+
+export async function ttsInstallEngine(
+  engineId: string,
+  onEvent: (ev: TtsDownloadEvent) => void
+): Promise<string> {
+  const channel = new Channel<TtsDownloadEvent>();
+  channel.onmessage = onEvent;
+  return invoke<string>('tts_install_engine', { engineId, onEvent: channel });
+}
+
+export async function ttsDeleteEngine(engineId: string): Promise<void> {
+  return invoke<void>('tts_delete_engine', { engineId });
+}
+
+export async function ttsInstallRuntime(
+  onEvent: (ev: TtsDownloadEvent) => void
+): Promise<string> {
+  const channel = new Channel<TtsDownloadEvent>();
+  channel.onmessage = onEvent;
+  return invoke<string>('tts_install_runtime', { onEvent: channel });
+}
+
+export async function ttsCancelDownload(itemId: string): Promise<boolean> {
+  return invoke<boolean>('tts_cancel_download', { itemId });
+}
+
+export async function ttsDownloadVoice(
+  voiceId: string,
+  onEvent: (ev: TtsDownloadEvent) => void
+): Promise<string> {
+  const channel = new Channel<TtsDownloadEvent>();
+  channel.onmessage = onEvent;
+  return invoke<string>('tts_download_voice', { voiceId, onEvent: channel });
+}
+
+export async function ttsDeleteVoice(voiceId: string): Promise<void> {
+  return invoke<void>('tts_delete_voice', { voiceId });
+}
+
+export async function ttsSynthesizePreview(
+  options: TtsSynthesizeOptions,
+  projectId: string | null = null,
+  label: string | null = null
+): Promise<TtsSynthesizeResult> {
+  return invoke<TtsSynthesizeResult>('tts_synthesize_preview', { options, projectId, label });
+}
+
+export async function listTtsVersions(projectId: string): Promise<TtsAudioVersion[]> {
+  return invoke<TtsAudioVersion[]>('list_tts_versions', { projectId });
+}
+
+export async function setActiveTtsVersion(projectId: string, versionId: string): Promise<void> {
+  return invoke<void>('set_active_tts_version', { projectId, versionId });
+}
+
+export async function renameTtsVersion(
+  versionId: string,
+  label: string,
+  notes: string | null = null
+): Promise<void> {
+  return invoke<void>('rename_tts_version', { versionId, label, notes });
+}
+
+export async function togglePinTtsVersion(versionId: string, pinned: boolean): Promise<void> {
+  return invoke<void>('toggle_pin_tts_version', { versionId, pinned });
+}
+
+export async function deleteTtsVersion(
+  projectId: string,
+  versionId: string
+): Promise<string | null> {
+  return invoke<string | null>('delete_tts_version', { projectId, versionId });
+}
+
+export async function exportTtsVersionFile(
+  versionId: string,
+  outputPath: string,
+  projectId: string | null = null
+): Promise<ProjectExportRecord> {
+  return invoke<ProjectExportRecord>('export_tts_version_file', {
+    versionId,
+    outputPath,
+    projectId,
+  });
+}
+
+export async function ttsExportAudio(
+  options: TtsSynthesizeOptions,
+  outputPath: string,
+  projectId: string | null = null
+): Promise<TtsExportResult> {
+  return invoke<TtsExportResult>('tts_export_audio', { options, outputPath, projectId });
+}
+
+export async function createTtsProject(args: {
+  title: string;
+  payload: TtsProjectPayload;
+}): Promise<ProjectMeta> {
+  return invoke<ProjectMeta>('create_tts_project', { args });
+}
+
+export async function saveTtsProject(args: {
+  projectId: string;
+  title: string | null;
+  payload: TtsProjectPayload;
+  durationSecs: number | null;
+}): Promise<void> {
+  return invoke<void>('save_tts_project', { args });
 }
 
 export async function transcribeFileStream(

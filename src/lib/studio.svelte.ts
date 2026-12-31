@@ -34,6 +34,12 @@ import type {
   SpeedPreset,
   TelemetrySnapshot,
   ToastItem,
+  TtsAudioVersion,
+  TtsCatalogResponse,
+  TtsDownloadEvent,
+  TtsProjectPayload,
+  TtsSettings,
+  TtsSynthesizeResult,
   UpdatePhase,
   UpdateProgress,
   AppUpdateInfo,
@@ -53,12 +59,13 @@ import {
   releaseUrlForVersion,
   type Update,
 } from './updater';
+import { dialectCode } from './ui';
 
 const FALLBACK_DIALECT: DialectInfo = {
   id: 'egyptian',
   name_ar: 'العامية المصرية',
   name_en: 'Egyptian Arabic',
-  flag: '🇪🇬',
+  flag: 'EG',
   region: 'مصر',
   initial_prompt: '',
   keywords: [],
@@ -71,6 +78,20 @@ export const DEFAULT_ENHANCE_PARAMS: EnhanceParams = {
   compressor: true,
   adaptiveEq: false,
   style: 'balanced',
+};
+
+export const DEFAULT_TTS_SETTINGS: TtsSettings = {
+  engineId: 'supertonic',
+  voiceId: 'st3_M1',
+  language: 'ar',
+  speed: 1.0,
+  pitchSemitones: 0.0,
+  noiseScale: 0.5,
+  qualitySteps: 8,
+  sentenceSilence: 0.25,
+  applyEnhance: false,
+  referenceAudioPath: null,
+  emotion: 'neutral',
 };
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
@@ -91,6 +112,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   useVad: true,
   enhanceBeforeTranscribe: false,
   enhanceParams: { ...DEFAULT_ENHANCE_PARAMS },
+  ttsSettings: { ...DEFAULT_TTS_SETTINGS },
   autoUnloadMinutes: 5,
   autoExportBatchSrt: true,
   minimizeToTray: false,
@@ -130,11 +152,12 @@ export class StudioState {
   isEnglish = $state(false);
   isMaximized = $state(false);
   leftRailOpen = $state(true);
+  ttsSidebarOpen = $state(true);
   leftRailTab = $state<LeftRailTab>('studio');
-  leftRailWidth = $state(308);
+  leftRailWidth = $state(280);
   videoPreviewMode = $state<VideoPreviewMode>('docked');
   videoPaneWidth = $state(360);
-  waveformHeight = $state(148);
+  waveformHeight = $state(160);
   logsDrawerOpen = $state(false);
   logsDrawerHeight = $state(200);
   dragOver = $state(false);
@@ -186,6 +209,24 @@ export class StudioState {
   isExportingEnhancedAudio = $state(false);
   lastEnhanceResult = $state<EnhanceExportResult | null>(null);
   enhanceExportError = $state<string | null>(null);
+
+  // --- Offline Piper TTS Studio ---
+  ttsCatalog = $state<TtsCatalogResponse | null>(null);
+  ttsDownloadProgress = $state<Record<string, TtsDownloadEvent>>({});
+  ttsCancelling = $state<Record<string, boolean>>({});
+  ttsSettings = $state<TtsSettings>({ ...DEFAULT_TTS_SETTINGS });
+  activeTtsProject = $state<ProjectMeta | null>(null);
+  ttsVersions = $state<TtsAudioVersion[]>([]);
+  activeTtsVersionId = $state<string | null>(null);
+  ttsText = $state('');
+  ttsSynthesizing = $state(false);
+  ttsExporting = $state(false);
+  ttsPreviewResult = $state<TtsSynthesizeResult | null>(null);
+  ttsError = $state<string | null>(null);
+  ttsAutoSaveFlash = $state(false);
+  private ttsAutoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private ttsAutoSaveFlashTimer: ReturnType<typeof setTimeout> | null = null;
+
   autoUnloadMinutes = $state(DEFAULT_DESKTOP_CONFIG.autoUnloadMinutes);
   autoExportBatchSrt = $state(DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt);
   minimizeToTray = $state(DEFAULT_DESKTOP_CONFIG.minimizeToTray);
@@ -337,6 +378,11 @@ export class StudioState {
   activeVersionObj = $derived.by<VersionMeta | null>(() => {
     if (!this.activeVersionId) return null;
     return this.versions.find((v) => v.id === this.activeVersionId) || null;
+  });
+
+  activeTtsVersionObj = $derived.by<TtsAudioVersion | null>(() => {
+    if (!this.activeTtsVersionId) return null;
+    return this.ttsVersions.find((v) => v.id === this.activeTtsVersionId) || null;
   });
 
   selectedCueIndex = $derived.by<number>(() => {
@@ -519,11 +565,12 @@ export class StudioState {
     this.applyThemeClass();
     this.applyLanguageDir();
 
-    // 2. Load dialects, models catalog, projects, batch items, logs, telemetry in parallel
-    const [dialects, catalog, projects, batchItems, batchRunning, logs, telemetry] =
+    // 2. Load dialects, models catalog, TTS catalog, projects, batch items, logs, telemetry in parallel
+    const [dialects, catalog, ttsCatalog, projects, batchItems, batchRunning, logs, telemetry] =
       await Promise.all([
         api.getDialects(),
         api.listModels(),
+        api.ttsGetCatalog().catch(() => null),
         api.listProjects(100),
         api.listBatchItems(),
         api.getBatchRunning(),
@@ -533,6 +580,7 @@ export class StudioState {
 
     this.dialects = dialects;
     this.modelsCatalog = catalog;
+    this.ttsCatalog = ttsCatalog;
     this.projects = projects;
     this.batchItems = batchItems;
     this.batchRunning = batchRunning;
@@ -586,6 +634,7 @@ export class StudioState {
     });
     const unClose = await api.onWindowCloseRequested(async () => {
       await this.flushActiveVersionToDb();
+      await this.flushTtsProjectToDb();
     });
 
     this.unlisteners.push(unLog, unBatch, unProjects, unDrop, unClose);
@@ -630,6 +679,14 @@ export class StudioState {
     if (this.startupUpdateTimer) {
       clearTimeout(this.startupUpdateTimer);
       this.startupUpdateTimer = null;
+    }
+    if (this.ttsAutoSaveTimer) {
+      clearTimeout(this.ttsAutoSaveTimer);
+      this.ttsAutoSaveTimer = null;
+    }
+    if (this.ttsAutoSaveFlashTimer) {
+      clearTimeout(this.ttsAutoSaveFlashTimer);
+      this.ttsAutoSaveFlashTimer = null;
     }
     if (this.pendingUpdateHandle) {
       void this.pendingUpdateHandle.close().catch(() => {});
@@ -702,6 +759,49 @@ export class StudioState {
               : DEFAULT_ENHANCE_PARAMS.style,
         };
       }
+      if (parsed.ttsSettings && typeof parsed.ttsSettings === 'object') {
+        const loadedEngine =
+          typeof parsed.ttsSettings.engineId === 'string' && parsed.ttsSettings.engineId
+            ? parsed.ttsSettings.engineId
+            : parsed.ttsSettings.voiceId?.startsWith('st3_')
+              ? 'supertonic'
+              : DEFAULT_TTS_SETTINGS.engineId;
+        this.ttsSettings = {
+          engineId: loadedEngine,
+          voiceId:
+            typeof parsed.ttsSettings.voiceId === 'string' && parsed.ttsSettings.voiceId
+              ? parsed.ttsSettings.voiceId
+              : DEFAULT_TTS_SETTINGS.voiceId,
+          language:
+            typeof parsed.ttsSettings.language === 'string' && parsed.ttsSettings.language
+              ? parsed.ttsSettings.language
+              : DEFAULT_TTS_SETTINGS.language,
+          speed:
+            typeof parsed.ttsSettings.speed === 'number'
+              ? parsed.ttsSettings.speed
+              : DEFAULT_TTS_SETTINGS.speed,
+          pitchSemitones:
+            typeof parsed.ttsSettings.pitchSemitones === 'number'
+              ? parsed.ttsSettings.pitchSemitones
+              : DEFAULT_TTS_SETTINGS.pitchSemitones,
+          noiseScale:
+            typeof parsed.ttsSettings.noiseScale === 'number'
+              ? parsed.ttsSettings.noiseScale
+              : DEFAULT_TTS_SETTINGS.noiseScale,
+          qualitySteps:
+            typeof parsed.ttsSettings.qualitySteps === 'number'
+              ? parsed.ttsSettings.qualitySteps
+              : DEFAULT_TTS_SETTINGS.qualitySteps,
+          sentenceSilence:
+            typeof parsed.ttsSettings.sentenceSilence === 'number'
+              ? parsed.ttsSettings.sentenceSilence
+              : DEFAULT_TTS_SETTINGS.sentenceSilence,
+          applyEnhance:
+            typeof parsed.ttsSettings.applyEnhance === 'boolean'
+              ? parsed.ttsSettings.applyEnhance
+              : DEFAULT_TTS_SETTINGS.applyEnhance,
+        };
+      }
       this.autoUnloadMinutes = parsed.autoUnloadMinutes ?? DEFAULT_DESKTOP_CONFIG.autoUnloadMinutes;
       this.autoExportBatchSrt = parsed.autoExportBatchSrt ?? DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt;
       this.minimizeToTray = parsed.minimizeToTray ?? DEFAULT_DESKTOP_CONFIG.minimizeToTray;
@@ -731,6 +831,7 @@ export class StudioState {
       useVad: this.useVad,
       enhanceBeforeTranscribe: this.enhanceBeforeTranscribe,
       enhanceParams: { ...this.enhanceParams },
+      ttsSettings: { ...this.ttsSettings },
       autoUnloadMinutes: this.autoUnloadMinutes,
       autoExportBatchSrt: this.autoExportBatchSrt,
       minimizeToTray: this.minimizeToTray,
@@ -819,6 +920,7 @@ export class StudioState {
     this.useVad = true;
     this.enhanceBeforeTranscribe = DEFAULT_DESKTOP_CONFIG.enhanceBeforeTranscribe;
     this.enhanceParams = { ...DEFAULT_ENHANCE_PARAMS };
+    this.ttsSettings = { ...DEFAULT_TTS_SETTINGS };
     this.autoUnloadMinutes = 5;
     this.autoCheckUpdates = DEFAULT_DESKTOP_CONFIG.autoCheckUpdates;
     if (this.mediaElement) this.mediaElement.playbackRate = 1.0;
@@ -892,6 +994,664 @@ export class StudioState {
   }
 
   // ===========================================================================
+  // Offline Piper Neural TTS Studio
+  // ===========================================================================
+
+  async refreshTtsCatalog(): Promise<void> {
+    try {
+      this.ttsCatalog = await api.ttsGetCatalog();
+      // Ensure selected voice belongs to the currently active engine
+      const engVoices = this.ttsCatalog.voices.filter(
+        (v) => v.engineId === this.ttsSettings.engineId
+      );
+      if (engVoices.length > 0 && !engVoices.some((v) => v.id === this.ttsSettings.voiceId)) {
+        const preferred = engVoices.find((v) => v.downloaded) ?? engVoices[0];
+        this.ttsSettings = { ...this.ttsSettings, voiceId: preferred.id };
+        this.persistConfig();
+      }
+    } catch (e) {
+      console.error('Failed to refresh TTS catalog:', e);
+    }
+  }
+
+  selectTtsEngine(engineId: string): void {
+    const eng = this.ttsCatalog?.engines.find((e) => e.id === engineId);
+    const engVoices = this.ttsCatalog?.voices.filter((v) => v.engineId === engineId) ?? [];
+    const nextVoice =
+      engVoices.find((v) => v.downloaded)?.id ??
+      engVoices[0]?.id ??
+      (engineId === 'supertonic'
+        ? 'st3_M1'
+        : engineId === 'chatterbox'
+          ? 'cb_default'
+          : engineId === 'kokoro'
+            ? 'kokoro_af_heart'
+            : engineId === 'pocket'
+              ? 'pocket_default'
+              : engineId === 'qwen3'
+                ? 'qwen3_ryan'
+                : engineId === 'orpheus'
+                  ? 'orpheus_tara'
+                  : engineId === 'neutts'
+                    ? 'neutts_emily'
+                    : 'ar_JO-kareem-medium');
+    let nextLanguage = this.ttsSettings.language;
+    if (eng && eng.languages.length > 0 && !eng.languages.includes(nextLanguage)) {
+      nextLanguage = eng.languages.includes('ar')
+        ? 'ar'
+        : eng.languages.includes('en')
+          ? 'en'
+          : eng.languages[0];
+    }
+    this.ttsSettings = {
+      ...this.ttsSettings,
+      engineId,
+      voiceId: nextVoice,
+      language: nextLanguage,
+    };
+    this.ttsError = null;
+    this.persistConfig();
+    if (this.activeTtsProject) {
+      this.scheduleTtsProjectAutoSave();
+    }
+  }
+
+  async pickTtsReferenceAudio(): Promise<void> {
+    const picked = await api.pickMediaFiles(false);
+    if (picked.length > 0) {
+      this.updateTtsSettings({ referenceAudioPath: picked[0] });
+    }
+  }
+
+  async installTtsEngine(engineId: string): Promise<void> {
+    const progressKey = engineId === 'piper' ? 'piper-runtime' : engineId;
+    if (this.ttsDownloadProgress[progressKey]) return;
+    this.ttsError = null;
+    try {
+      await api.ttsInstallEngine(engineId, (ev) => {
+        this.ttsDownloadProgress = { ...this.ttsDownloadProgress, [ev.itemId]: ev };
+      });
+      await this.refreshTtsCatalog();
+      const label =
+        engineId === 'supertonic'
+          ? 'Supertonic 3'
+          : engineId === 'chatterbox'
+            ? 'Chatterbox Multilingual'
+            : engineId === 'kokoro'
+              ? 'Kokoro-82M'
+              : engineId === 'pocket'
+                ? 'Kyutai Pocket TTS'
+                : engineId === 'qwen3'
+                  ? 'Qwen3-TTS 0.6B'
+                  : engineId === 'orpheus'
+                    ? 'Orpheus 3B'
+                    : engineId === 'neutts'
+                      ? 'NeuTTS-2E'
+                      : engineId;
+      this.pushToast(
+        'success',
+        this.isEnglish ? `${label} engine installed` : `تم تثبيت محرك ${label} بنجاح`
+      );
+    } catch (e) {
+      const msg = String(e);
+      if (msg !== 'cancelled') {
+        this.ttsError = msg;
+        this.pushToast(
+          'error',
+          this.isEnglish ? 'Engine install failed' : 'فشل تثبيت المحرك الصوتي',
+          { detail: msg }
+        );
+      }
+    } finally {
+      const next = { ...this.ttsDownloadProgress };
+      delete next[progressKey];
+      delete next[engineId];
+      this.ttsDownloadProgress = next;
+      const nextCancel = { ...this.ttsCancelling };
+      delete nextCancel[progressKey];
+      delete nextCancel[engineId];
+      this.ttsCancelling = nextCancel;
+    }
+  }
+
+  async deleteTtsEngine(engineId: string): Promise<void> {
+    try {
+      await api.ttsDeleteEngine(engineId);
+      await this.refreshTtsCatalog();
+      this.pushToast(
+        'info',
+        this.isEnglish ? 'Engine files removed from disk' : 'تم حذف ملفات المحرك من القرص'
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Could not remove engine' : 'تعذر حذف المحرك', {
+        detail: String(e),
+      });
+    }
+  }
+
+  updateTtsSettings(patch: Partial<TtsSettings>): void {
+    this.ttsSettings = { ...this.ttsSettings, ...patch };
+    this.persistConfig();
+    if (this.activeTtsProject) {
+      this.scheduleTtsProjectAutoSave();
+    }
+  }
+
+  resetTtsSettings(): void {
+    const keepEngine = this.ttsSettings.engineId;
+    const keepVoice = this.ttsSettings.voiceId;
+    const keepLang = this.ttsSettings.language;
+    this.ttsSettings = {
+      ...DEFAULT_TTS_SETTINGS,
+      engineId: keepEngine,
+      voiceId: keepVoice,
+      language: keepLang,
+    };
+    this.persistConfig();
+    if (this.activeTtsProject) {
+      this.scheduleTtsProjectAutoSave();
+    }
+  }
+
+  setTtsText(next: string): void {
+    this.ttsText = next;
+    if (this.activeTtsProject) {
+      this.scheduleTtsProjectAutoSave();
+    }
+  }
+
+  private buildTtsPayload(lastPreviewPath?: string | null): TtsProjectPayload {
+    return {
+      text: this.ttsText,
+      engineId: this.ttsSettings.engineId,
+      voiceId: this.ttsSettings.voiceId,
+      language: this.ttsSettings.language,
+      speed: this.ttsSettings.speed,
+      pitchSemitones: this.ttsSettings.pitchSemitones,
+      noiseScale: this.ttsSettings.noiseScale,
+      qualitySteps: this.ttsSettings.qualitySteps,
+      sentenceSilence: this.ttsSettings.sentenceSilence,
+      applyEnhance: this.ttsSettings.applyEnhance,
+      referenceAudioPath: this.ttsSettings.referenceAudioPath ?? null,
+      emotion: this.ttsSettings.emotion ?? 'neutral',
+      lastPreviewPath:
+        lastPreviewPath !== undefined
+          ? lastPreviewPath
+          : (this.ttsPreviewResult?.outputPath ??
+            this.activeTtsProject?.ttsPayload?.lastPreviewPath ??
+            null),
+    };
+  }
+
+  private deriveTtsTitle(): string {
+    const clean = this.ttsText.trim().replace(/\s+/g, ' ');
+    if (clean.length > 0) {
+      return clean.length > 38 ? `${clean.slice(0, 38)}…` : clean;
+    }
+    return this.isEnglish ? 'Untitled Voiceover' : 'مشروع تعليق صوتي جديد';
+  }
+
+  private scheduleTtsProjectAutoSave(): void {
+    if (!this.activeTtsProject) return;
+    if (this.ttsAutoSaveTimer) clearTimeout(this.ttsAutoSaveTimer);
+    this.ttsAutoSaveTimer = setTimeout(() => {
+      this.ttsAutoSaveTimer = null;
+      void this.flushTtsProjectToDb();
+    }, 500);
+  }
+
+  async flushTtsProjectToDb(durationSecs: number | null = null): Promise<void> {
+    if (this.ttsAutoSaveTimer) {
+      clearTimeout(this.ttsAutoSaveTimer);
+      this.ttsAutoSaveTimer = null;
+    }
+    const prj = this.activeTtsProject;
+    if (!prj) return;
+    const payload = this.buildTtsPayload();
+    try {
+      await api.saveTtsProject({
+        projectId: prj.id,
+        title: prj.title,
+        payload,
+        durationSecs,
+      });
+      const updatedProject: ProjectMeta = {
+        ...prj,
+        mediaFilename: payload.voiceId,
+        modelId: payload.voiceId,
+        mediaDuration: durationSecs ?? prj.mediaDuration,
+        ttsPayload: payload,
+        updatedAt: Date.now(),
+      };
+      this.activeTtsProject = updatedProject;
+      this.projects = [
+        updatedProject,
+        ...this.projects.filter((p) => p.id !== updatedProject.id),
+      ];
+      this.ttsAutoSaveFlash = true;
+      if (this.ttsAutoSaveFlashTimer) clearTimeout(this.ttsAutoSaveFlashTimer);
+      this.ttsAutoSaveFlashTimer = setTimeout(() => {
+        this.ttsAutoSaveFlash = false;
+      }, 900);
+    } catch (e) {
+      console.error('Failed to auto-save TTS project:', e);
+    }
+  }
+
+  private async ensureActiveTtsProject(): Promise<ProjectMeta> {
+    if (this.activeTtsProject) return this.activeTtsProject;
+    const payload = this.buildTtsPayload();
+    const created = await api.createTtsProject({
+      title: this.deriveTtsTitle(),
+      payload,
+    });
+    this.activeTtsProject = created;
+    await this.refreshProjects();
+    return created;
+  }
+
+  async openTtsStudio(): Promise<void> {
+    this.stopPlayback();
+    await this.flushActiveVersionToDb();
+    this.currentView = 'tts';
+    if (!this.ttsCatalog) {
+      void this.refreshTtsCatalog();
+    }
+  }
+
+  async createNewTtsProject(): Promise<void> {
+    this.stopPlayback();
+    await this.flushActiveVersionToDb();
+    await this.flushTtsProjectToDb();
+    this.ttsText = '';
+    this.ttsPreviewResult = null;
+    this.ttsVersions = [];
+    this.activeTtsVersionId = null;
+    this.ttsError = null;
+    const payload = this.buildTtsPayload(null);
+    const title = this.isEnglish ? 'Untitled Voiceover' : 'مشروع تعليق صوتي جديد';
+    const created = await api.createTtsProject({ title, payload });
+    this.activeTtsProject = created;
+    this.currentView = 'tts';
+    if (!this.ttsCatalog) {
+      void this.refreshTtsCatalog();
+    }
+    await this.refreshProjects();
+  }
+
+  async renameActiveTtsProject(nextTitle: string): Promise<void> {
+    const prj = this.activeTtsProject;
+    const trimmed = nextTitle.trim();
+    if (!prj || !trimmed || trimmed === prj.title) return;
+    await this.renameProjectById(prj.id, trimmed);
+  }
+
+  async installTtsRuntime(): Promise<void> {
+    const itemId = 'piper-runtime';
+    if (this.ttsDownloadProgress[itemId]) return;
+    this.ttsError = null;
+    try {
+      await api.ttsInstallRuntime((ev) => {
+        this.ttsDownloadProgress = { ...this.ttsDownloadProgress, [itemId]: ev };
+      });
+      await this.refreshTtsCatalog();
+      this.pushToast(
+        'success',
+        this.isEnglish ? 'Piper TTS runtime installed' : 'تم تثبيت محرك Piper الصوتي بنجاح'
+      );
+    } catch (e) {
+      const msg = String(e);
+      if (msg !== 'cancelled') {
+        this.ttsError = msg;
+        this.pushToast(
+          'error',
+          this.isEnglish ? 'Piper runtime install failed' : 'فشل تثبيت محرك Piper',
+          { detail: msg }
+        );
+      }
+    } finally {
+      const next = { ...this.ttsDownloadProgress };
+      delete next[itemId];
+      this.ttsDownloadProgress = next;
+      const nextCancel = { ...this.ttsCancelling };
+      delete nextCancel[itemId];
+      this.ttsCancelling = nextCancel;
+    }
+  }
+
+  async downloadTtsVoice(voiceId: string): Promise<void> {
+    if (this.ttsDownloadProgress[voiceId]) return;
+    this.ttsError = null;
+    try {
+      await api.ttsDownloadVoice(voiceId, (ev) => {
+        this.ttsDownloadProgress = { ...this.ttsDownloadProgress, [voiceId]: ev };
+      });
+      await this.refreshTtsCatalog();
+      this.ttsSettings = { ...this.ttsSettings, voiceId };
+      this.persistConfig();
+      this.pushToast(
+        'success',
+        this.isEnglish ? 'Voice model downloaded' : 'تم تحميل الصوت المحلي بنجاح'
+      );
+    } catch (e) {
+      const msg = String(e);
+      if (msg !== 'cancelled') {
+        this.ttsError = msg;
+        this.pushToast(
+          'error',
+          this.isEnglish ? 'Voice download failed' : 'فشل تحميل الصوت',
+          { detail: msg }
+        );
+      }
+    } finally {
+      const next = { ...this.ttsDownloadProgress };
+      delete next[voiceId];
+      this.ttsDownloadProgress = next;
+      const nextCancel = { ...this.ttsCancelling };
+      delete nextCancel[voiceId];
+      this.ttsCancelling = nextCancel;
+    }
+  }
+
+  async cancelTtsDownload(itemId: string): Promise<void> {
+    this.ttsCancelling = { ...this.ttsCancelling, [itemId]: true };
+    await api.ttsCancelDownload(itemId);
+  }
+
+  async deleteTtsVoice(voiceId: string): Promise<void> {
+    try {
+      await api.ttsDeleteVoice(voiceId);
+      await this.refreshTtsCatalog();
+      this.pushToast(
+        'info',
+        this.isEnglish ? 'Voice removed from disk' : 'تم حذف ملفات الصوت من القرص'
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Failed to delete voice' : 'تعذر حذف الصوت', {
+        detail: String(e),
+      });
+    }
+  }
+
+  private buildTtsOptions() {
+    return {
+      text: this.ttsText.trim(),
+      engineId: this.ttsSettings.engineId,
+      voiceId: this.ttsSettings.voiceId,
+      language: this.ttsSettings.language,
+      speed: this.ttsSettings.speed,
+      pitchSemitones: this.ttsSettings.pitchSemitones,
+      noiseScale: this.ttsSettings.noiseScale,
+      qualitySteps: this.ttsSettings.qualitySteps,
+      sentenceSilence: this.ttsSettings.sentenceSilence,
+      referenceAudioPath: this.ttsSettings.referenceAudioPath ?? null,
+      emotion: this.ttsSettings.emotion ?? 'neutral',
+      enhance: this.ttsSettings.applyEnhance ? { ...this.enhanceParams } : null,
+    };
+  }
+
+  async generateTtsPreview(): Promise<TtsSynthesizeResult | null> {
+    if (this.ttsSynthesizing || this.ttsExporting) return null;
+    if (!this.ttsText.trim()) {
+      this.ttsError = this.isEnglish
+        ? 'Enter some text to generate speech.'
+        : 'يرجى كتابة نص لتوليد الصوت.';
+      return null;
+    }
+    this.ttsSynthesizing = true;
+    this.ttsError = null;
+    try {
+      const prj = await this.ensureActiveTtsProject();
+      const res = await api.ttsSynthesizePreview(this.buildTtsOptions(), prj.id, null);
+      this.ttsPreviewResult = res;
+      if (res.version) {
+        this.ttsVersions = [
+          res.version,
+          ...this.ttsVersions.filter((v) => v.id !== res.version!.id),
+        ];
+        this.activeTtsVersionId = res.version.id;
+      }
+      await this.flushTtsProjectToDb(res.durationSecs);
+      return res;
+    } catch (e) {
+      const msg = String(e);
+      this.ttsError = msg;
+      this.pushToast('error', this.isEnglish ? 'Voice synthesis failed' : 'فشل توليد الصوت', {
+        detail: msg,
+      });
+      return null;
+    } finally {
+      this.ttsSynthesizing = false;
+    }
+  }
+
+  async exportTtsAudio(): Promise<TtsSynthesizeResult | null> {
+    if (this.ttsSynthesizing || this.ttsExporting) return null;
+    if (!this.ttsText.trim()) {
+      this.ttsError = this.isEnglish
+        ? 'Enter some text before exporting.'
+        : 'يرجى كتابة نص قبل التصدير.';
+      return null;
+    }
+    const prj = await this.ensureActiveTtsProject();
+    const safeStem = prj.title.replace(/[\\/:*?"<>|]/g, '_').trim() || 'voiceover';
+    const defaultName = `${safeStem}.wav`;
+    const outputPath = await api.pickWavSavePath(defaultName);
+    if (!outputPath) return null;
+
+    this.ttsExporting = true;
+    this.ttsError = null;
+    try {
+      const res = await api.ttsExportAudio(this.buildTtsOptions(), outputPath, prj.id);
+      if (res.exportRecord && this.activeTtsProject?.id === prj.id) {
+        const filtered = this.activeTtsProject.exports.filter((e) => e.id !== res.exportRecord!.id);
+        this.activeTtsProject = {
+          ...this.activeTtsProject,
+          exports: [res.exportRecord, ...filtered],
+        };
+      }
+      await this.flushTtsProjectToDb(res.durationSecs);
+      this.pushToast(
+        'success',
+        this.isEnglish ? 'Voiceover WAV exported' : 'تم تصدير التعليق الصوتي (WAV)',
+        {
+          detail: `${res.durationSecs.toFixed(1)}s · ${(res.sampleRate / 1000).toFixed(1)} kHz (${res.elapsedMs} ms)`,
+          actionLabel: this.isEnglish ? 'Reveal' : 'فتح المجلد',
+          onAction: () => void api.revealInFileManager(res.outputPath),
+          durationMs: 6500,
+        }
+      );
+      return res;
+    } catch (e) {
+      const msg = String(e);
+      this.ttsError = msg;
+      this.pushToast('error', this.isEnglish ? 'Voiceover export failed' : 'فشل تصدير التعليق الصوتي', {
+        detail: msg,
+      });
+      return null;
+    } finally {
+      this.ttsExporting = false;
+    }
+  }
+
+  private applyTtsVersionPreview(ver: TtsAudioVersion): void {
+    this.activeTtsVersionId = ver.id;
+    if (ver.existsOnDisk && ver.mediaUrl) {
+      this.ttsPreviewResult = {
+        outputPath: ver.audioPath,
+        mediaUrl: ver.mediaUrl,
+        sampleRate: ver.sampleRate,
+        channels: ver.channels,
+        durationSecs: ver.durationSecs,
+        elapsedMs: ver.elapsedMs,
+        enhanced: ver.enhanced,
+        version: ver,
+      };
+    } else {
+      this.ttsPreviewResult = null;
+    }
+  }
+
+  async selectTtsVersion(versionId: string): Promise<void> {
+    const ver = this.ttsVersions.find((v) => v.id === versionId);
+    if (!ver) return;
+    this.applyTtsVersionPreview(ver);
+    if (this.activeTtsProject) {
+      try {
+        await api.setActiveTtsVersion(this.activeTtsProject.id, ver.id);
+      } catch (e) {
+        console.error('Failed to persist active TTS version:', e);
+      }
+    }
+  }
+
+  async restoreTtsVersionSnapshot(versionId: string): Promise<void> {
+    const ver = this.ttsVersions.find((v) => v.id === versionId);
+    if (!ver) return;
+    const p = ver.payload;
+    const inferredEngine =
+      p.engineId ||
+      (p.voiceId?.startsWith('st3_')
+        ? 'supertonic'
+        : p.voiceId?.startsWith('cb_')
+          ? 'chatterbox'
+          : p.voiceId?.startsWith('kokoro_')
+            ? 'kokoro'
+            : p.voiceId?.startsWith('pocket_')
+              ? 'pocket'
+              : p.voiceId?.startsWith('qwen3_')
+                ? 'qwen3'
+                : p.voiceId?.startsWith('orpheus_')
+                  ? 'orpheus'
+                  : p.voiceId?.startsWith('neutts_')
+                    ? 'neutts'
+                    : 'piper');
+    this.ttsText = p.text;
+    this.ttsSettings = {
+      engineId: inferredEngine,
+      voiceId: p.voiceId || this.ttsSettings.voiceId,
+      language: p.language || DEFAULT_TTS_SETTINGS.language,
+      speed: typeof p.speed === 'number' ? p.speed : DEFAULT_TTS_SETTINGS.speed,
+      pitchSemitones:
+        typeof p.pitchSemitones === 'number'
+          ? p.pitchSemitones
+          : DEFAULT_TTS_SETTINGS.pitchSemitones,
+      noiseScale: typeof p.noiseScale === 'number' ? p.noiseScale : DEFAULT_TTS_SETTINGS.noiseScale,
+      qualitySteps:
+        typeof p.qualitySteps === 'number' ? p.qualitySteps : DEFAULT_TTS_SETTINGS.qualitySteps,
+      sentenceSilence:
+        typeof p.sentenceSilence === 'number'
+          ? p.sentenceSilence
+          : DEFAULT_TTS_SETTINGS.sentenceSilence,
+      applyEnhance:
+        typeof p.applyEnhance === 'boolean' ? p.applyEnhance : DEFAULT_TTS_SETTINGS.applyEnhance,
+      referenceAudioPath: p.referenceAudioPath ?? null,
+      emotion: p.emotion ?? 'neutral',
+    };
+    this.applyTtsVersionPreview(ver);
+    this.persistConfig();
+    if (this.activeTtsProject) {
+      await api.setActiveTtsVersion(this.activeTtsProject.id, ver.id).catch(() => {});
+      await this.flushTtsProjectToDb(ver.durationSecs);
+    }
+    this.pushToast(
+      'info',
+      this.isEnglish ? `Restored v${ver.versionNumber} script & voice settings` : `تمت استعادة نص وإعدادات النسخة v${ver.versionNumber}`
+    );
+  }
+
+  async renameTtsVersion(versionId: string, label: string, notes?: string): Promise<void> {
+    const trimmed = label.trim();
+    if (!trimmed) return;
+    try {
+      await api.renameTtsVersion(versionId, trimmed, notes ?? null);
+      this.ttsVersions = this.ttsVersions.map((v) =>
+        v.id === versionId ? { ...v, label: trimmed, notes: notes ?? v.notes } : v
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Rename failed' : 'فشلت إعادة التسمية', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async togglePinTtsVersion(versionId: string): Promise<void> {
+    const ver = this.ttsVersions.find((v) => v.id === versionId);
+    if (!ver) return;
+    const nextPinned = !ver.pinned;
+    try {
+      await api.togglePinTtsVersion(versionId, nextPinned);
+      this.ttsVersions = this.ttsVersions.map((v) =>
+        v.id === versionId ? { ...v, pinned: nextPinned } : v
+      );
+    } catch (e) {
+      console.error('Failed to toggle pin:', e);
+    }
+  }
+
+  async deleteTtsVersion(versionId: string): Promise<void> {
+    const prj = this.activeTtsProject;
+    if (!prj) return;
+    try {
+      const nextActiveId = await api.deleteTtsVersion(prj.id, versionId);
+      this.ttsVersions = this.ttsVersions.filter((v) => v.id !== versionId);
+      if (this.activeTtsVersionId === versionId) {
+        const nextVer =
+          (nextActiveId && this.ttsVersions.find((v) => v.id === nextActiveId)) ||
+          this.ttsVersions[0] ||
+          null;
+        if (nextVer) {
+          this.applyTtsVersionPreview(nextVer);
+        } else {
+          this.activeTtsVersionId = null;
+          this.ttsPreviewResult = null;
+        }
+      }
+      this.pushToast(
+        'info',
+        this.isEnglish ? 'Audio version deleted' : 'تم حذف الإصدار الصوتي'
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Delete failed' : 'فشل حذف الإصدار', {
+        detail: String(e),
+      });
+    }
+  }
+
+  async exportTtsVersion(versionId: string): Promise<void> {
+    const ver = this.ttsVersions.find((v) => v.id === versionId);
+    if (!ver || !this.activeTtsProject) return;
+    const safeStem =
+      `${this.activeTtsProject.title}_v${ver.versionNumber}`.replace(/[\\/:*?"<>|]/g, '_').trim() ||
+      `voiceover_v${ver.versionNumber}`;
+    const outputPath = await api.pickWavSavePath(`${safeStem}.wav`);
+    if (!outputPath) return;
+    try {
+      const rec = await api.exportTtsVersionFile(ver.id, outputPath, this.activeTtsProject.id);
+      const filtered = this.activeTtsProject.exports.filter((e) => e.id !== rec.id);
+      this.activeTtsProject = {
+        ...this.activeTtsProject,
+        exports: [rec, ...filtered],
+      };
+      this.pushToast(
+        'success',
+        this.isEnglish
+          ? `Exported take v${ver.versionNumber} WAV`
+          : `تم تصدير النسخة v${ver.versionNumber} (WAV)`,
+        {
+          actionLabel: this.isEnglish ? 'Reveal' : 'فتح المجلد',
+          onAction: () => void api.revealInFileManager(rec.filePath),
+          durationMs: 6500,
+        }
+      );
+    } catch (e) {
+      this.pushToast('error', this.isEnglish ? 'Export failed' : 'فشل تصدير النسخة', {
+        detail: String(e),
+      });
+    }
+  }
+
+  // ===========================================================================
   // Toasts
   // ===========================================================================
 
@@ -940,6 +1700,7 @@ export class StudioState {
 
   async closeWindow(): Promise<void> {
     await this.flushActiveVersionToDb();
+    await this.flushTtsProjectToDb();
     await api.windowClose();
   }
 
@@ -1045,6 +1806,7 @@ export class StudioState {
   async showProjectsPage(): Promise<void> {
     this.stopPlayback();
     await this.flushActiveVersionToDb();
+    await this.flushTtsProjectToDb();
     this.currentView = 'projects';
     void this.refreshProjects();
   }
@@ -1062,6 +1824,9 @@ export class StudioState {
       await api.renameProject(projectId, trimmed);
       if (this.activeProject?.id === projectId) {
         this.activeProject = { ...this.activeProject, title: trimmed };
+      }
+      if (this.activeTtsProject?.id === projectId) {
+        this.activeTtsProject = { ...this.activeTtsProject, title: trimmed };
       }
       await this.refreshProjects();
       this.pushToast('success', this.isEnglish ? 'Project renamed' : 'تمت إعادة تسمية المشروع');
@@ -1081,6 +1846,12 @@ export class StudioState {
         this.activeProject = {
           ...this.activeProject,
           exports: this.activeProject.exports.filter((e) => e.id !== exportId),
+        };
+      }
+      if (this.activeTtsProject?.id === projectId) {
+        this.activeTtsProject = {
+          ...this.activeTtsProject,
+          exports: this.activeTtsProject.exports.filter((e) => e.id !== exportId),
         };
       }
       await this.refreshProjects();
@@ -1236,9 +2007,102 @@ export class StudioState {
 
   async openProject(projectId: string): Promise<void> {
     await this.flushActiveVersionToDb();
+    await this.flushTtsProjectToDb();
     try {
       const bundle = await api.loadProject(projectId);
       if (!bundle) return;
+
+      if (bundle.project.projectType === 'tts') {
+        this.stopPlayback();
+        this.activeTtsProject = bundle.project;
+        const p = bundle.project.ttsPayload;
+        this.ttsText = p?.text ?? '';
+        this.ttsError = null;
+        const inferredEngine =
+          p?.engineId ||
+          (p?.voiceId?.startsWith('st3_')
+            ? 'supertonic'
+            : p?.voiceId?.startsWith('cb_')
+              ? 'chatterbox'
+              : p?.voiceId?.startsWith('kokoro_')
+                ? 'kokoro'
+                : p?.voiceId?.startsWith('pocket_')
+                  ? 'pocket'
+                  : p?.voiceId?.startsWith('qwen3_')
+                    ? 'qwen3'
+                    : p?.voiceId?.startsWith('orpheus_')
+                      ? 'orpheus'
+                      : p?.voiceId?.startsWith('neutts_')
+                        ? 'neutts'
+                        : p?.voiceId
+                          ? 'piper'
+                          : this.ttsSettings.engineId);
+        this.ttsSettings = {
+          engineId: inferredEngine,
+          voiceId: p?.voiceId || this.ttsSettings.voiceId,
+          language: p?.language || DEFAULT_TTS_SETTINGS.language,
+          speed: typeof p?.speed === 'number' ? p.speed : DEFAULT_TTS_SETTINGS.speed,
+          pitchSemitones:
+            typeof p?.pitchSemitones === 'number'
+              ? p.pitchSemitones
+              : DEFAULT_TTS_SETTINGS.pitchSemitones,
+          noiseScale:
+            typeof p?.noiseScale === 'number' ? p.noiseScale : DEFAULT_TTS_SETTINGS.noiseScale,
+          qualitySteps:
+            typeof p?.qualitySteps === 'number'
+              ? p.qualitySteps
+              : DEFAULT_TTS_SETTINGS.qualitySteps,
+          sentenceSilence:
+            typeof p?.sentenceSilence === 'number'
+              ? p.sentenceSilence
+              : DEFAULT_TTS_SETTINGS.sentenceSilence,
+          applyEnhance:
+            typeof p?.applyEnhance === 'boolean'
+              ? p.applyEnhance
+              : DEFAULT_TTS_SETTINGS.applyEnhance,
+          referenceAudioPath: p?.referenceAudioPath ?? null,
+          emotion: p?.emotion ?? 'neutral',
+        };
+        this.ttsVersions = bundle.ttsVersions ?? [];
+        const initialTake =
+          (bundle.project.activeVersionId &&
+            this.ttsVersions.find((v) => v.id === bundle.project.activeVersionId)) ||
+          this.ttsVersions[0] ||
+          null;
+        this.ttsPreviewResult = null;
+        this.activeTtsVersionId = initialTake?.id ?? null;
+        if (initialTake && initialTake.existsOnDisk && initialTake.mediaUrl) {
+          this.applyTtsVersionPreview(initialTake);
+        } else {
+          const previewPath = p?.lastPreviewPath || bundle.project.exports[0]?.filePath || null;
+          if (previewPath) {
+            const mediaUrl = await api.registerMediaFile(previewPath);
+            if (mediaUrl) {
+              const restoredSampleRate =
+                this.ttsCatalog?.engines.find((e) => e.id === inferredEngine)?.sampleRate ??
+                (inferredEngine === 'supertonic'
+                  ? 44100
+                  : inferredEngine === 'piper'
+                    ? 22050
+                    : 24000);
+              this.ttsPreviewResult = {
+                outputPath: previewPath,
+                mediaUrl,
+                sampleRate: restoredSampleRate,
+                channels: 1,
+                durationSecs: bundle.project.mediaDuration || 0,
+                elapsedMs: 0,
+                enhanced: this.ttsSettings.applyEnhance,
+              };
+            }
+          }
+        }
+        this.currentView = 'tts';
+        if (!this.ttsCatalog) {
+          void this.refreshTtsCatalog();
+        }
+        return;
+      }
 
       this.stopPlayback();
       this.mediaReady = false;
@@ -1386,6 +2250,21 @@ export class StudioState {
     await api.deleteProject(projectId);
     if (this.activeProject?.id === projectId) {
       await this.closeToWelcome();
+    } else if (this.activeTtsProject?.id === projectId) {
+      if (this.ttsAutoSaveTimer) {
+        clearTimeout(this.ttsAutoSaveTimer);
+        this.ttsAutoSaveTimer = null;
+      }
+      this.activeTtsProject = null;
+      this.ttsVersions = [];
+      this.activeTtsVersionId = null;
+      this.ttsText = '';
+      this.ttsPreviewResult = null;
+      this.ttsError = null;
+      if (this.currentView === 'tts') {
+        this.currentView = 'projects';
+      }
+      await this.refreshProjects();
     } else {
       await this.refreshProjects();
     }
@@ -1483,8 +2362,8 @@ export class StudioState {
     const ver = await api.createVersion({
       projectId: this.activeProject.id,
       label: this.isEnglish
-        ? `Snapshot (${this.currentDialectObj.flag})`
-        : `لقطة محفوظة (${this.currentDialectObj.flag})`,
+        ? `Snapshot (${dialectCode(this.selectedDialect)})`
+        : `لقطة محفوظة (${dialectCode(this.selectedDialect)})`,
       dialectId: this.selectedDialect,
       modelId: this.modelId,
       cues: serializeCuesForStorage(this.cues),
@@ -1693,7 +2572,7 @@ export class StudioState {
       ? this.isEnglish
         ? `Partial (${this.modelId})`
         : `جزئي (${this.modelId})`
-      : `${this.currentDialectObj.flag} ${this.modelId} (${this.speedPreset})`;
+      : `${dialectCode(this.selectedDialect)} · ${this.modelId} (${this.speedPreset})`;
 
     const ver = await api.createVersion({
       projectId: this.activeProject.id,
@@ -3145,7 +4024,11 @@ export class StudioState {
 
     if (ctrl && e.key.toLowerCase() === 's') {
       e.preventDefault();
-      void this.quickSaveSrt();
+      if (this.currentView === 'tts') {
+        void this.flushTtsProjectToDb();
+      } else if (this.currentView === 'workspace') {
+        void this.quickSaveSrt();
+      }
       return;
     }
 
@@ -3155,24 +4038,26 @@ export class StudioState {
       return;
     }
 
-    if (ctrl && e.key.toLowerCase() === 'f' && this.cues.length > 0) {
-      e.preventDefault();
-      this.findReplaceOpen = true;
-      setTimeout(() => this.findReplaceInputRef?.focus(), 20);
-      return;
-    }
+    if (this.currentView === 'workspace') {
+      if (ctrl && e.key.toLowerCase() === 'f' && this.cues.length > 0) {
+        e.preventDefault();
+        this.findReplaceOpen = true;
+        setTimeout(() => this.findReplaceInputRef?.focus(), 20);
+        return;
+      }
 
-    if (ctrl && e.key.toLowerCase() === 'z' && !inEditable) {
-      e.preventDefault();
-      if (e.shiftKey) this.redo();
-      else this.undo();
-      return;
-    }
+      if (ctrl && e.key.toLowerCase() === 'z' && !inEditable) {
+        e.preventDefault();
+        if (e.shiftKey) this.redo();
+        else this.undo();
+        return;
+      }
 
-    if (ctrl && e.key.toLowerCase() === 'y' && !inEditable) {
-      e.preventDefault();
-      this.redo();
-      return;
+      if (ctrl && e.key.toLowerCase() === 'y' && !inEditable) {
+        e.preventDefault();
+        this.redo();
+        return;
+      }
     }
 
     if (inEditable) return;
@@ -3180,21 +4065,23 @@ export class StudioState {
     if (e.key === '?' && !ctrl) {
       e.preventDefault();
       this.showShortcutsModal = !this.showShortcutsModal;
-    } else if (e.code === 'Space' && this.mediaUrl) {
-      e.preventDefault();
-      this.togglePlay();
-    } else if (e.key === 'Enter' && this.activeCueObj) {
-      e.preventDefault();
-      this.playCueSegment(this.activeCueObj);
-    } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      e.preventDefault();
-      this.navigateCue(e.key === 'ArrowDown' ? 1 : -1);
-    } else if (e.key === 'ArrowLeft' && this.mediaUrl) {
-      e.preventDefault();
-      this.seekRelative(-2);
-    } else if (e.key === 'ArrowRight' && this.mediaUrl) {
-      e.preventDefault();
-      this.seekRelative(2);
+    } else if (this.currentView === 'workspace') {
+      if (e.code === 'Space' && this.mediaUrl) {
+        e.preventDefault();
+        this.togglePlay();
+      } else if (e.key === 'Enter' && this.activeCueObj) {
+        e.preventDefault();
+        this.playCueSegment(this.activeCueObj);
+      } else if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        this.navigateCue(e.key === 'ArrowDown' ? 1 : -1);
+      } else if (e.key === 'ArrowLeft' && this.mediaUrl) {
+        e.preventDefault();
+        this.seekRelative(-2);
+      } else if (e.key === 'ArrowRight' && this.mediaUrl) {
+        e.preventDefault();
+        this.seekRelative(2);
+      }
     }
   }
 
@@ -3353,8 +4240,9 @@ export class StudioState {
     const handle = this.pendingUpdateHandle;
     const targetVersion = this.availableUpdate.version;
 
-    // Save any pending cue edits to SQLite before downloading & restarting
+    // Save any pending edits to SQLite before downloading & restarting
     await this.flushActiveVersionToDb();
+    await this.flushTtsProjectToDb();
 
     this.updatePhase = 'downloading';
     this.updateError = null;
@@ -3418,6 +4306,7 @@ export class StudioState {
 
   async restartAfterUpdate(): Promise<void> {
     await this.flushActiveVersionToDb();
+    await this.flushTtsProjectToDb();
     try {
       await relaunchApp();
     } catch (e) {

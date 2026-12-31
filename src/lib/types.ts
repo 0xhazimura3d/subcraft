@@ -101,9 +101,37 @@ export interface ProjectExportRecord {
   existsOnDisk: boolean;
 }
 
+export type ProjectType = 'subtitle' | 'tts';
+export type TtsEngineId =
+  | 'supertonic'
+  | 'chatterbox'
+  | 'qwen3'
+  | 'kokoro'
+  | 'pocket'
+  | 'orpheus'
+  | 'neutts'
+  | 'piper';
+
+export interface TtsProjectPayload {
+  text: string;
+  engineId?: TtsEngineId | string | null;
+  voiceId: string;
+  language?: string | null;
+  speed: number;
+  pitchSemitones: number;
+  noiseScale: number;
+  qualitySteps?: number | null;
+  sentenceSilence: number;
+  applyEnhance: boolean;
+  referenceAudioPath?: string | null;
+  emotion?: string | null;
+  lastPreviewPath?: string | null;
+}
+
 export interface ProjectMeta {
   id: string;
   title: string;
+  projectType: ProjectType;
   mediaPath: string | null;
   mediaFilename: string;
   mediaDuration: number;
@@ -114,6 +142,7 @@ export interface ProjectMeta {
   lastExportPath: string | null;
   exports: ProjectExportRecord[];
   cueCount: number;
+  ttsPayload?: TtsProjectPayload | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -135,10 +164,31 @@ export interface VersionRecord extends VersionMeta {
   cues: SerializedCue[];
 }
 
+export interface TtsAudioVersion {
+  id: string;
+  projectId: string;
+  versionNumber: number;
+  label: string;
+  notes: string;
+  audioPath: string;
+  mediaUrl: string | null;
+  existsOnDisk: boolean;
+  sizeBytes: number;
+  sampleRate: number;
+  channels: number;
+  durationSecs: number;
+  elapsedMs: number;
+  enhanced: boolean;
+  pinned: boolean;
+  payload: TtsProjectPayload;
+  createdAt: number;
+}
+
 export interface ProjectBundle {
   project: ProjectMeta;
   versions: VersionMeta[];
   activeVersion: VersionRecord | null;
+  ttsVersions?: TtsAudioVersion[];
 }
 
 export type SpeedPreset = 'draft' | 'balanced' | 'accurate';
@@ -226,6 +276,116 @@ export interface EnhanceExportResult {
   adaptiveEqPlan?: AdaptiveEqPlan;
 }
 
+export interface TtsVoiceStatus {
+  id: string;
+  engineId: TtsEngineId | string;
+  nameEn: string;
+  nameAr: string;
+  languageCode: string;
+  languageLabelEn: string;
+  languageLabelAr: string;
+  gender: 'male' | 'female' | string;
+  quality: 'low' | 'medium' | 'studio' | string;
+  onnxFilename: string;
+  configFilename: string;
+  onnxUrl: string;
+  configUrl: string;
+  estimatedMb: number;
+  sampleRate: number;
+  recommended: boolean;
+  downloaded: boolean;
+  sizeBytes: number;
+}
+
+export interface TtsEngineStatus {
+  id: TtsEngineId | string;
+  nameEn: string;
+  nameAr: string;
+  taglineEn: string;
+  taglineAr: string;
+  supportsArabic: boolean;
+  supportsDialects: boolean;
+  supportsVoiceCloning: boolean;
+  available: boolean;
+  installed: boolean;
+  estimatedMb: number;
+  sampleRate: number;
+  languages: string[];
+  statusNote: string | null;
+}
+
+export interface TtsRuntimeStatus {
+  installed: boolean;
+  managed: boolean;
+  binaryPath: string | null;
+  version: string;
+  supportedPlatform: boolean;
+  estimatedMb: number;
+}
+
+export interface TtsCatalogResponse {
+  engines: TtsEngineStatus[];
+  runtime: TtsRuntimeStatus;
+  voices: TtsVoiceStatus[];
+  hasAnyVoice: boolean;
+  ttsDir: string;
+}
+
+export interface TtsDownloadEvent {
+  itemId: string;
+  phase: 'starting' | 'downloading' | 'extracting' | 'completed' | 'cancelled' | 'error';
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBps: number;
+  etaSecs: number | null;
+  message: string | null;
+}
+
+export interface TtsSynthesizeOptions {
+  text: string;
+  engineId?: string | null;
+  voiceId: string;
+  language: string;
+  speed: number;
+  pitchSemitones: number;
+  noiseScale: number;
+  qualitySteps: number;
+  sentenceSilence: number;
+  referenceAudioPath?: string | null;
+  emotion?: string | null;
+  enhance?: EnhanceParams | null;
+}
+
+export interface TtsSynthesizeResult {
+  outputPath: string;
+  mediaUrl: string | null;
+  sampleRate: number;
+  channels: number;
+  durationSecs: number;
+  elapsedMs: number;
+  enhanced: boolean;
+  version?: TtsAudioVersion | null;
+}
+
+export interface TtsExportResult extends TtsSynthesizeResult {
+  exportRecord: ProjectExportRecord | null;
+}
+
+export interface TtsSettings {
+  engineId: TtsEngineId | string;
+  voiceId: string;
+  language: string;
+  speed: number;
+  pitchSemitones: number;
+  noiseScale: number;
+  qualitySteps: number;
+  sentenceSilence: number;
+  applyEnhance: boolean;
+  referenceAudioPath?: string | null;
+  emotion?: string | null;
+}
+
 export interface DesktopConfig {
   selectedDialect: string;
   modelId: string;
@@ -244,6 +404,7 @@ export interface DesktopConfig {
   useVad: boolean;
   enhanceBeforeTranscribe: boolean;
   enhanceParams: EnhanceParams;
+  ttsSettings: TtsSettings;
   autoUnloadMinutes: number;
   autoExportBatchSrt: boolean;
   minimizeToTray: boolean;
@@ -297,7 +458,7 @@ export type RangeShiftPreview =
     };
 
 export type ActiveTab = 'visual' | 'raw';
-export type AppView = 'projects' | 'workspace';
+export type AppView = 'projects' | 'workspace' | 'tts';
 export type LeftRailTab = 'studio' | 'projects' | 'batch';
 export type VideoPreviewMode = 'hidden' | 'docked' | 'pip';
 
