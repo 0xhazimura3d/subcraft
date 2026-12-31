@@ -69,6 +69,17 @@
         run: () => (studio.qcFilterOnly = !studio.qcFilterOnly),
       },
       {
+        id: 'audio-enhance',
+        label: en ? 'Open Audio Enhancement (DSP)...' : 'فتح نافذة تحسين الصوت (DSP)...',
+        hint: studio.enhanceBeforeTranscribe ? (en ? 'ON' : 'مفعّل') : undefined,
+        run: () => (studio.showAudioEnhanceModal = true),
+      },
+      {
+        id: 'export-enhanced-wav',
+        label: en ? 'Export Enhanced Audio (.WAV)...' : 'تصدير ملف صوتي محسّن (.WAV)...',
+        run: () => void studio.exportEnhancedAudioFile(),
+      },
+      {
         id: 'models',
         label: en ? 'Open Whisper GGML Model Manager' : 'فتح مدير نماذج Whisper (GGML)',
         run: () => (studio.showModelManager = true),

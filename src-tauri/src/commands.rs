@@ -1,5 +1,6 @@
 //! Tauri v2 IPC command handlers for SubCraft Desktop Studio.
 
+use crate::audio_dsp::{enhance_in_place, AdaptiveEqPlan, EnhanceParams};
 use crate::batch::{BatchRunOptions, BatchRunner};
 use crate::db::{
     BatchItem, Database, ProjectBundle, ProjectExportRecord, ProjectMeta, VersionMeta,
@@ -7,7 +8,9 @@ use crate::db::{
 };
 use crate::dialects::{list_dialects, DialectInfo};
 use crate::logs::{current_rss_mb, LogEntry, LogStore, TelemetrySnapshot};
-use crate::media::{extract_or_load_peaks, probe_media, MediaProbeInfo, DEFAULT_PEAKS_PER_SEC};
+use crate::media::{
+    decode_to_native_pcm, extract_or_load_peaks, probe_media, MediaProbeInfo, DEFAULT_PEAKS_PER_SEC,
+};
 use crate::media_server::MediaServer;
 use crate::models::{
     delete_model_file, inspect_catalog, DownloadManager, ModelCatalogResponse, ModelDownloadEvent,
@@ -190,6 +193,153 @@ pub async fn get_waveform_peaks(
     .map_err(|e| e.to_string())??;
 
     Ok(Response::new(bytes))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhanceExportResult {
+    pub output_path: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_secs: f64,
+    pub input_lufs: f64,
+    pub output_lufs: f64,
+    pub peak_db: f64,
+    pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adaptive_eq_plan: Option<AdaptiveEqPlan>,
+}
+
+fn paths_point_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    false
+}
+
+/// Decode a media file at its native rate, run the enhancement chain
+/// (high-pass → optional adaptive EQ → spectral denoise → compressor → LUFS
+/// normalization → peak limiter) and write the result as a 32-bit float WAV.
+/// The source file is untouched.
+#[tauri::command]
+pub async fn export_enhanced_audio(
+    file_path: String,
+    output_path: String,
+    params: EnhanceParams,
+    state: State<'_, AppState>,
+) -> Result<EnhanceExportResult, String> {
+    let logs = Arc::clone(&state.logs);
+    tokio::task::spawn_blocking(move || {
+        let src = PathBuf::from(&file_path);
+        let dst = PathBuf::from(&output_path);
+        if paths_point_to_same_file(&src, &dst) {
+            return Err("لا يمكن الكتابة فوق الملف الصوتي الأصلي؛ اختر مساراً مختلفاً للحفظ".into());
+        }
+        if let Some(parent) = dst.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("تعذر إنشاء مجلد الحفظ: {e}"))?;
+            }
+        }
+        let t0 = std::time::Instant::now();
+
+        let mut pcm = decode_to_native_pcm(&src)?;
+        let sample_rate = pcm.sample_rate;
+        let channels = pcm.channels;
+        let frames = pcm.samples.len() / channels.max(1) as usize;
+        let duration_secs = frames as f64 / sample_rate.max(1) as f64;
+
+        // Standard RIFF WAV header uses a 32-bit chunk size (4 GiB max).
+        let estimated_bytes = (pcm.samples.len() as u64).saturating_mul(4).saturating_add(128);
+        if estimated_bytes > u32::MAX as u64 {
+            return Err(
+                "حجم ملف WAV الناتج يتجاوز الحد القياسي (4 جيجابايت)؛ يرجى تقسيم التسجيل أو استخدام صيغة مضغوطة"
+                    .into(),
+            );
+        }
+
+        let report = enhance_in_place(&mut pcm.samples, sample_rate, channels, &params)?;
+
+        // Write to a sibling temp file first so failures never leave a corrupt WAV at `dst`.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_name = format!(
+            ".{}.{}.{}.tmp.wav",
+            dst.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("enhanced"),
+            std::process::id(),
+            nonce
+        );
+        let tmp_dst = dst.with_file_name(tmp_name);
+
+        let write_result = (|| -> Result<(), String> {
+            let spec = hound::WavSpec {
+                channels,
+                sample_rate,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut writer = hound::WavWriter::create(&tmp_dst, spec)
+                .map_err(|e| format!("تعذر إنشاء ملف WAV: {e}"))?;
+            for &s in &pcm.samples {
+                writer
+                    .write_sample(s)
+                    .map_err(|e| format!("فشل كتابة عينات الصوت: {e}"))?;
+            }
+            writer
+                .finalize()
+                .map_err(|e| format!("فشل حفظ الملف الصوتي المحسّن: {e}"))?;
+            #[cfg(windows)]
+            if dst.exists() {
+                let _ = std::fs::remove_file(&dst);
+            }
+            std::fs::rename(&tmp_dst, &dst)
+                .map_err(|e| format!("فشل نقل الملف الصوتي المحسّن إلى المسار النهائي: {e}"))?;
+            Ok(())
+        })();
+
+        if let Err(err) = write_result {
+            let _ = std::fs::remove_file(&tmp_dst);
+            return Err(err);
+        }
+
+        let total_ms = t0.elapsed().as_millis() as u64;
+        logs.log(
+            "DSP",
+            "SUCCESS",
+            format!(
+                "Exported enhanced audio '{}' ({} Hz / {} ch): LUFS {:.1} → {:.1}, peak {:.1} dBFS, {:.1}s in {} ms",
+                dst.display(),
+                sample_rate,
+                channels,
+                report.input_lufs,
+                report.output_lufs,
+                report.peak_db,
+                duration_secs,
+                total_ms
+            ),
+        );
+
+        Ok(EnhanceExportResult {
+            output_path: dst.to_string_lossy().to_string(),
+            sample_rate,
+            channels,
+            duration_secs: (duration_secs * 100.0).round() / 100.0,
+            input_lufs: report.input_lufs,
+            output_lufs: report.output_lufs,
+            peak_db: report.peak_db,
+            elapsed_ms: total_ms,
+            adaptive_eq_plan: report.adaptive_eq_plan,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

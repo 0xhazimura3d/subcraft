@@ -5,6 +5,7 @@
 //! file as a Recent Project in SQLite, optionally auto-exports a collision-safe `.srt`
 //! beside each source media file, and fires a native OS notification on completion.
 
+use crate::audio_dsp::EnhanceParams;
 use crate::db::{BatchItem, Database};
 use crate::logs::LogStore;
 use crate::media::probe_media;
@@ -28,6 +29,8 @@ pub struct BatchRunOptions {
     pub max_duration: f64,
     pub cpu_threads: Option<usize>,
     pub use_vad: bool,
+    #[serde(default)]
+    pub enhance: Option<EnhanceParams>,
     pub notify_on_complete: bool,
 }
 
@@ -140,6 +143,7 @@ impl BatchRunner {
                         max_duration: opts_clone.max_duration,
                         cpu_threads: opts_clone.cpu_threads,
                         use_vad: opts_clone.use_vad,
+                        enhance: opts_clone.enhance.clone(),
                     };
 
                     let db_cb = Arc::clone(&db_inner);

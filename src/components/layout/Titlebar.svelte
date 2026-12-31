@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     ArrowUpCircle,
+    AudioWaveform,
     Camera,
     ChevronDown,
     Clock,
@@ -233,6 +234,24 @@
         {/if}
       </button>
     {/if}
+
+    <!-- Audio Enhancement (DSP) Trigger -->
+    <button
+      type="button"
+      onclick={() => (studio.showAudioEnhanceModal = true)}
+      class="px-2 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 transition {studio.enhanceBeforeTranscribe
+        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20'
+        : 'border-slate-200 dark:border-studio-border bg-slate-50 dark:bg-studio-panel text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-studio-elevated'}"
+      title={studio.isEnglish
+        ? 'Audio Enhancement (DSP & Enhanced WAV Export)'
+        : 'تحسين الصوت (DSP وتصدير WAV محسّن)'}
+    >
+      <AudioWaveform class="w-3.5 h-3.5 shrink-0" />
+      <span class="hidden lg:inline">{studio.isEnglish ? 'Enhance' : 'تحسين الصوت'}</span>
+      {#if studio.enhanceBeforeTranscribe}
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+      {/if}
+    </button>
 
     <!-- Model & RAM Status Pill -->
     <div class="relative" use:clickOutside={() => (modelMenuOpen = false)}>

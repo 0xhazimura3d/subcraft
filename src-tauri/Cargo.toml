@@ -23,6 +23,8 @@ tauri-plugin-process = "2"
 whisper-rs = { version = "0.16", default-features = false }
 symphonia = { version = "0.5", features = ["mp3", "wav", "flac", "ogg", "aac", "isomp4", "pcm", "vorbis"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+rustfft = "6"
+hound = "3.5"
 
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "sync", "time", "macros", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }

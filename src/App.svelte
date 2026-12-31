@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Upload } from 'lucide-svelte';
   import { onMount } from 'svelte';
+  import AudioEnhanceModal from './components/overlays/AudioEnhanceModal.svelte';
   import CommandPalette from './components/overlays/CommandPalette.svelte';
   import CueVirtualList from './components/editor/CueVirtualList.svelte';
   import EditorToolbar from './components/editor/EditorToolbar.svelte';
@@ -196,6 +197,7 @@
 </div>
 
 <!-- Modals & Floating Toast Notifications -->
+<AudioEnhanceModal />
 <ModelManagerModal />
 <SettingsModal />
 <CommandPalette />

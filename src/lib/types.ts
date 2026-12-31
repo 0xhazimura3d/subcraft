@@ -193,6 +193,39 @@ export interface ToastItem {
   onAction?: () => void;
 }
 
+export type EnhanceStyle = 'warm' | 'balanced' | 'crisp';
+
+export interface EnhanceParams {
+  hpfHz: number;
+  denoiseStrength: number;
+  targetLufs: number;
+  compressor: boolean;
+  adaptiveEq: boolean;
+  style: EnhanceStyle;
+}
+
+export interface AdaptiveEqPlan {
+  style: EnhanceStyle;
+  hpfHz: number;
+  lowCutDb: number;
+  mudCutDb: number;
+  upperMidBoostDb: number;
+  presenceBoostDb: number;
+  airBoostDb: number;
+}
+
+export interface EnhanceExportResult {
+  outputPath: string;
+  sampleRate: number;
+  channels: number;
+  durationSecs: number;
+  inputLufs: number;
+  outputLufs: number;
+  peakDb: number;
+  elapsedMs: number;
+  adaptiveEqPlan?: AdaptiveEqPlan;
+}
+
 export interface DesktopConfig {
   selectedDialect: string;
   modelId: string;
@@ -209,6 +242,8 @@ export interface DesktopConfig {
   activeTab: ActiveTab;
   cpuThreads: number;
   useVad: boolean;
+  enhanceBeforeTranscribe: boolean;
+  enhanceParams: EnhanceParams;
   autoUnloadMinutes: number;
   autoExportBatchSrt: boolean;
   minimizeToTray: boolean;

@@ -20,6 +20,8 @@ import type {
   Cue,
   DesktopConfig,
   DialectInfo,
+  EnhanceExportResult,
+  EnhanceParams,
   LeftRailTab,
   LogEntry,
   MediaProbeInfo,
@@ -62,6 +64,15 @@ const FALLBACK_DIALECT: DialectInfo = {
   keywords: [],
 };
 
+export const DEFAULT_ENHANCE_PARAMS: EnhanceParams = {
+  hpfHz: 80,
+  denoiseStrength: 0.55,
+  targetLufs: -16,
+  compressor: true,
+  adaptiveEq: false,
+  style: 'balanced',
+};
+
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   selectedDialect: 'egyptian',
   modelId: 'small-q5_1',
@@ -78,6 +89,8 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   activeTab: 'visual',
   cpuThreads: 4,
   useVad: true,
+  enhanceBeforeTranscribe: false,
+  enhanceParams: { ...DEFAULT_ENHANCE_PARAMS },
   autoUnloadMinutes: 5,
   autoExportBatchSrt: true,
   minimizeToTray: false,
@@ -129,6 +142,7 @@ export class StudioState {
   // --- Modals & Overlays ---
   showSettingsModal = $state(false);
   showModelManager = $state(false);
+  showAudioEnhanceModal = $state(false);
   showCommandPalette = $state(false);
   showShortcutsModal = $state(false);
   showUpdateModal = $state(false);
@@ -167,6 +181,11 @@ export class StudioState {
   useRtlMark = $state(DEFAULT_DESKTOP_CONFIG.useRtlMark);
   cpuThreads = $state(DEFAULT_DESKTOP_CONFIG.cpuThreads);
   useVad = $state(DEFAULT_DESKTOP_CONFIG.useVad);
+  enhanceBeforeTranscribe = $state(DEFAULT_DESKTOP_CONFIG.enhanceBeforeTranscribe);
+  enhanceParams = $state<EnhanceParams>({ ...DEFAULT_ENHANCE_PARAMS });
+  isExportingEnhancedAudio = $state(false);
+  lastEnhanceResult = $state<EnhanceExportResult | null>(null);
+  enhanceExportError = $state<string | null>(null);
   autoUnloadMinutes = $state(DEFAULT_DESKTOP_CONFIG.autoUnloadMinutes);
   autoExportBatchSrt = $state(DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt);
   minimizeToTray = $state(DEFAULT_DESKTOP_CONFIG.minimizeToTray);
@@ -651,6 +670,38 @@ export class StudioState {
       this.activeTab = parsed.activeTab ?? DEFAULT_DESKTOP_CONFIG.activeTab;
       this.cpuThreads = parsed.cpuThreads ?? DEFAULT_DESKTOP_CONFIG.cpuThreads;
       this.useVad = parsed.useVad ?? DEFAULT_DESKTOP_CONFIG.useVad;
+      this.enhanceBeforeTranscribe =
+        parsed.enhanceBeforeTranscribe ?? DEFAULT_DESKTOP_CONFIG.enhanceBeforeTranscribe;
+      if (parsed.enhanceParams && typeof parsed.enhanceParams === 'object') {
+        this.enhanceParams = {
+          hpfHz:
+            typeof parsed.enhanceParams.hpfHz === 'number'
+              ? parsed.enhanceParams.hpfHz
+              : DEFAULT_ENHANCE_PARAMS.hpfHz,
+          denoiseStrength:
+            typeof parsed.enhanceParams.denoiseStrength === 'number'
+              ? parsed.enhanceParams.denoiseStrength
+              : DEFAULT_ENHANCE_PARAMS.denoiseStrength,
+          targetLufs:
+            typeof parsed.enhanceParams.targetLufs === 'number'
+              ? parsed.enhanceParams.targetLufs
+              : DEFAULT_ENHANCE_PARAMS.targetLufs,
+          compressor:
+            typeof parsed.enhanceParams.compressor === 'boolean'
+              ? parsed.enhanceParams.compressor
+              : DEFAULT_ENHANCE_PARAMS.compressor,
+          adaptiveEq:
+            typeof parsed.enhanceParams.adaptiveEq === 'boolean'
+              ? parsed.enhanceParams.adaptiveEq
+              : DEFAULT_ENHANCE_PARAMS.adaptiveEq,
+          style:
+            parsed.enhanceParams.style === 'warm' ||
+            parsed.enhanceParams.style === 'balanced' ||
+            parsed.enhanceParams.style === 'crisp'
+              ? parsed.enhanceParams.style
+              : DEFAULT_ENHANCE_PARAMS.style,
+        };
+      }
       this.autoUnloadMinutes = parsed.autoUnloadMinutes ?? DEFAULT_DESKTOP_CONFIG.autoUnloadMinutes;
       this.autoExportBatchSrt = parsed.autoExportBatchSrt ?? DEFAULT_DESKTOP_CONFIG.autoExportBatchSrt;
       this.minimizeToTray = parsed.minimizeToTray ?? DEFAULT_DESKTOP_CONFIG.minimizeToTray;
@@ -678,6 +729,8 @@ export class StudioState {
       activeTab: this.activeTab,
       cpuThreads: this.cpuThreads,
       useVad: this.useVad,
+      enhanceBeforeTranscribe: this.enhanceBeforeTranscribe,
+      enhanceParams: { ...this.enhanceParams },
       autoUnloadMinutes: this.autoUnloadMinutes,
       autoExportBatchSrt: this.autoExportBatchSrt,
       minimizeToTray: this.minimizeToTray,
@@ -764,6 +817,8 @@ export class StudioState {
     this.playbackSpeed = 1.0;
     this.cpuThreads = Math.min(4, this.telemetry.physical_cores || 4);
     this.useVad = true;
+    this.enhanceBeforeTranscribe = DEFAULT_DESKTOP_CONFIG.enhanceBeforeTranscribe;
+    this.enhanceParams = { ...DEFAULT_ENHANCE_PARAMS };
     this.autoUnloadMinutes = 5;
     this.autoCheckUpdates = DEFAULT_DESKTOP_CONFIG.autoCheckUpdates;
     if (this.mediaElement) this.mediaElement.playbackRate = 1.0;
@@ -771,6 +826,69 @@ export class StudioState {
     void api.setAutoUnloadMinutes(5);
     this.persistConfig();
     this.pushToast('info', this.isEnglish ? 'Settings reset to defaults' : 'تم استعادة الإعدادات الافتراضية');
+  }
+
+  setEnhanceBeforeTranscribe(enabled: boolean): void {
+    this.enhanceBeforeTranscribe = enabled;
+    this.persistConfig();
+  }
+
+  updateEnhanceParams(patch: Partial<EnhanceParams>): void {
+    this.enhanceParams = { ...this.enhanceParams, ...patch };
+    this.persistConfig();
+  }
+
+  resetEnhanceParams(): void {
+    this.enhanceParams = { ...DEFAULT_ENHANCE_PARAMS };
+    this.persistConfig();
+  }
+
+  async exportEnhancedAudioFile(customSourcePath?: string): Promise<EnhanceExportResult | null> {
+    if (this.isExportingEnhancedAudio) return null;
+
+    let srcPath = customSourcePath || this.mediaPath;
+    if (!srcPath) {
+      const picked = await api.pickMediaFiles(false);
+      if (picked.length === 0) return null;
+      srcPath = picked[0];
+    }
+
+    const defaultOut = `${srcPath.replace(/\.[^/.]+$/, '')}_enhanced.wav`;
+    const outputPath = await api.pickWavSavePath(defaultOut);
+    if (!outputPath) return null;
+
+    this.isExportingEnhancedAudio = true;
+    this.enhanceExportError = null;
+    try {
+      const result = await api.exportEnhancedAudio({
+        filePath: srcPath,
+        outputPath,
+        params: { ...this.enhanceParams },
+      });
+      this.lastEnhanceResult = result;
+      this.pushToast(
+        'success',
+        this.isEnglish ? 'Enhanced WAV exported' : 'تم تصدير الصوت المحسّن (WAV)',
+        {
+          detail: `${result.inputLufs.toFixed(1)} → ${result.outputLufs.toFixed(1)} LUFS · ${result.peakDb.toFixed(1)} dBFS (${result.elapsedMs} ms)`,
+          actionLabel: this.isEnglish ? 'Reveal' : 'فتح المجلد',
+          onAction: () => void api.revealInFileManager(result.outputPath),
+          durationMs: 6500,
+        }
+      );
+      return result;
+    } catch (e) {
+      const msg = String(e);
+      this.enhanceExportError = msg;
+      this.pushToast(
+        'error',
+        this.isEnglish ? 'Audio enhancement failed' : 'فشل تحسين وتصدير الصوت',
+        { detail: msg }
+      );
+      return null;
+    } finally {
+      this.isExportingEnhancedAudio = false;
+    }
   }
 
   // ===========================================================================
@@ -1494,6 +1612,7 @@ export class StudioState {
           maxDuration: this.maxDuration,
           cpuThreads: this.cpuThreads,
           useVad: this.useVad,
+          enhance: this.enhanceBeforeTranscribe ? { ...this.enhanceParams } : null,
         },
         this.notifyOnComplete,
         (ev) => {
@@ -1826,6 +1945,7 @@ export class StudioState {
         maxDuration: this.maxDuration,
         cpuThreads: this.cpuThreads,
         useVad: this.useVad,
+        enhance: this.enhanceBeforeTranscribe ? { ...this.enhanceParams } : null,
         notifyOnComplete: this.notifyOnComplete,
       });
       this.batchRunning = true;
@@ -3007,6 +3127,10 @@ export class StudioState {
       }
       if (this.showSettingsModal) {
         this.showSettingsModal = false;
+        return;
+      }
+      if (this.showAudioEnhanceModal && !this.isExportingEnhancedAudio) {
+        this.showAudioEnhanceModal = false;
         return;
       }
       if (this.showUpdateModal && !this.isUpdateBusy) {

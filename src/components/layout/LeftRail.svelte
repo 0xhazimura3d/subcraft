@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    AudioWaveform,
     CheckCircle2,
     ChevronDown,
     Clock,
@@ -363,6 +364,67 @@
           </div>
         </div>
 
+        <!-- Audio Enhancement (DSP) Quick Card -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+              {studio.isEnglish ? 'Audio Enhancement' : 'تحسين الصوت (DSP)'}
+            </span>
+            <button
+              type="button"
+              onclick={() => (studio.showAudioEnhanceModal = true)}
+              class="text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline"
+            >
+              {studio.isEnglish ? 'Tune / Export' : 'ضبط / تصدير'}
+            </button>
+          </div>
+
+          <div
+            class="rounded-xl border p-2.5 flex items-center justify-between gap-2 transition {studio.enhanceBeforeTranscribe
+              ? 'border-emerald-500/35 bg-emerald-500/8'
+              : 'border-slate-200 dark:border-studio-border bg-slate-50 dark:bg-studio-panel'}"
+          >
+            <button
+              type="button"
+              onclick={() => (studio.showAudioEnhanceModal = true)}
+              class="flex items-center gap-2 min-w-0 flex-1 text-start group"
+            >
+              <div
+                class="w-7 h-7 rounded-lg shrink-0 flex items-center justify-center {studio.enhanceBeforeTranscribe
+                  ? 'bg-emerald-500/15 text-emerald-500'
+                  : 'bg-slate-200/70 dark:bg-studio-elevated text-slate-500 dark:text-slate-400 group-hover:text-brand-500'}"
+              >
+                <AudioWaveform class="w-3.5 h-3.5" />
+              </div>
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                  {studio.enhanceBeforeTranscribe
+                    ? studio.isEnglish
+                      ? 'Pre-Transcribe DSP On'
+                      : 'التحسين قبل التفريغ مفعّل'
+                    : studio.isEnglish
+                      ? 'DSP Off · Export WAV'
+                      : 'متوقف · ضبط أو تصدير WAV'}
+                </div>
+                <div dir="ltr" class="text-[10px] font-mono text-slate-400 truncate">
+                  {Math.round(studio.enhanceParams.hpfHz)}Hz · {Math.round(studio.enhanceParams.denoiseStrength * 100)}% · {studio.enhanceParams.targetLufs.toFixed(0)} LUFS{studio.enhanceParams.adaptiveEq ? ' · EQ' : ''}
+                </div>
+              </div>
+            </button>
+
+            <input
+              type="checkbox"
+              checked={studio.enhanceBeforeTranscribe}
+              onchange={(e) => studio.setEnhanceBeforeTranscribe(e.currentTarget.checked)}
+              title={studio.isEnglish
+                ? 'Enable audio enhancement before transcription'
+                : 'تفعيل تحسين الصوت قبل التفريغ'}
+              aria-label="Enable audio enhancement before transcription"
+              class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+            />
+          </div>
+        </div>
+
         <!-- Extra Keywords -->
         <div class="space-y-1.5">
           <label for="rail-keywords" class="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
@@ -563,6 +625,27 @@
               class="rounded border-slate-300 text-brand-600 focus:ring-brand-500"
             />
           </label>
+
+          <div class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <label class="flex items-center gap-1.5 cursor-pointer min-w-0">
+              <input
+                type="checkbox"
+                checked={studio.enhanceBeforeTranscribe}
+                onchange={(e) => studio.setEnhanceBeforeTranscribe(e.currentTarget.checked)}
+                class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span class="truncate">
+                {studio.isEnglish ? 'Enhance audio before transcribing' : 'تحسين الصوت قبل التفريغ'}
+              </span>
+            </label>
+            <button
+              type="button"
+              onclick={() => (studio.showAudioEnhanceModal = true)}
+              class="text-[11px] font-bold text-brand-600 dark:text-brand-400 hover:underline shrink-0"
+            >
+              {studio.isEnglish ? 'Tune' : 'ضبط'}
+            </button>
+          </div>
         </div>
 
         <div class="flex-1 overflow-y-auto p-3 space-y-2">

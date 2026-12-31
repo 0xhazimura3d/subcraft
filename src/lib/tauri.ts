@@ -8,6 +8,8 @@ import type {
   BatchItem,
   BatchProgressPayload,
   DialectInfo,
+  EnhanceExportResult,
+  EnhanceParams,
   LogEntry,
   MediaProbeInfo,
   ModelCatalogResponse,
@@ -96,6 +98,13 @@ export async function pickExportSavePath(
   return saveDialog({
     defaultPath,
     filters: [filterMap[format]],
+  });
+}
+
+export async function pickWavSavePath(defaultPath: string): Promise<string | null> {
+  return saveDialog({
+    defaultPath,
+    filters: [{ name: 'WAV Audio (32-bit Float)', extensions: ['wav'] }],
   });
 }
 
@@ -226,6 +235,14 @@ export async function getWaveformPeaks(
   };
 }
 
+export async function exportEnhancedAudio(args: {
+  filePath: string;
+  outputPath: string;
+  params: EnhanceParams;
+}): Promise<EnhanceExportResult> {
+  return invoke<EnhanceExportResult>('export_enhanced_audio', args);
+}
+
 export async function transcribeFileStream(
   options: {
     filePath: string;
@@ -238,6 +255,7 @@ export async function transcribeFileStream(
     maxDuration: number;
     cpuThreads: number;
     useVad: boolean;
+    enhance?: EnhanceParams | null;
   },
   notifyOnComplete: boolean,
   onEvent: (ev: TranscribeEvent) => void
@@ -399,6 +417,7 @@ export async function startBatchQueue(options: {
   maxDuration: number;
   cpuThreads: number;
   useVad: boolean;
+  enhance?: EnhanceParams | null;
   notifyOnComplete: boolean;
 }): Promise<void> {
   return invoke<void>('start_batch_queue', { options });

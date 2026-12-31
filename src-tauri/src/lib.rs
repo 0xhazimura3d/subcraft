@@ -1,3 +1,4 @@
+pub mod audio_dsp;
 pub mod batch;
 pub mod commands;
 pub mod db;
@@ -170,6 +171,7 @@ pub fn run() {
             commands::allow_asset_file,
             commands::register_media_file,
             commands::get_waveform_peaks,
+            commands::export_enhanced_audio,
             commands::transcribe_file_stream,
             commands::cancel_transcription,
             commands::unload_whisper_model,

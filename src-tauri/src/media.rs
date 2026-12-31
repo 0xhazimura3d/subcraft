@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
@@ -139,10 +139,8 @@ pub fn probe_media(path: &Path) -> Result<MediaProbeInfo, String> {
                                     .and_then(|v| v.as_str())
                                     .and_then(|s| s.parse::<u32>().ok())
                                     .unwrap_or(0);
-                                channels = st
-                                    .get("channels")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0) as u32;
+                                channels =
+                                    st.get("channels").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                                 codec_name = st
                                     .get("codec_name")
                                     .and_then(|v| v.as_str())
@@ -157,8 +155,10 @@ pub fn probe_media(path: &Path) -> Result<MediaProbeInfo, String> {
                                     .unwrap_or(0);
                                 if disp == 0 {
                                     has_video = true;
-                                    width = st.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                                    height = st.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                                    width = st.get("width").and_then(|v| v.as_u64()).unwrap_or(0)
+                                        as u32;
+                                    height = st.get("height").and_then(|v| v.as_u64()).unwrap_or(0)
+                                        as u32;
                                 }
                             }
                         }
@@ -244,11 +244,7 @@ pub fn decode_to_16k_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
         let mut cmd = Command::new(ffmpeg);
         apply_hidden_window(&mut cmd);
         let mut child = cmd
-            .args([
-                "-v",
-                "error",
-                "-i",
-            ])
+            .args(["-v", "error", "-i"])
             .arg(path)
             .args([
                 "-vn",
@@ -290,13 +286,128 @@ pub fn decode_to_16k_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
         if let Ok(fallback) = decode_with_symphonia_16k(path) {
             return Ok(fallback);
         }
-        return Err(format!("فشل تحويل الملف الصوتي عبر ffmpeg: {}", stderr_msg.trim()));
+        return Err(format!(
+            "فشل تحويل الملف الصوتي عبر ffmpeg: {}",
+            stderr_msg.trim()
+        ));
     }
 
     decode_with_symphonia_16k(path)
 }
 
-fn decode_with_symphonia_16k(path: &Path) -> Result<Vec<f32>, String> {
+/// PCM decoded at the file's native sample rate and channel count
+/// (interleaved f32). Used by the enhancement-export command.
+pub struct NativePcm {
+    pub samples: Vec<f32>,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+fn f32_bytes_to_vec(raw_bytes: Vec<u8>) -> Vec<f32> {
+    let sample_count = raw_bytes.len() / 4;
+    let mut samples = Vec::with_capacity(sample_count);
+    for chunk in raw_bytes.chunks_exact(4) {
+        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    samples
+}
+
+/// Decode any audio or video file to interleaved f32 PCM at its native
+/// sample rate / channel count (system ffmpeg stdout pipe, Symphonia fallback).
+pub fn decode_to_native_pcm(path: &Path) -> Result<NativePcm, String> {
+    if !path.exists() {
+        return Err(format!("الملف غير موجود: {}", path.display()));
+    }
+
+    let probed = probe_media(path).ok();
+    let probed_rate = probed.as_ref().map(|p| p.sample_rate).unwrap_or(0);
+    let probed_channels = probed.as_ref().map(|p| p.channels).unwrap_or(0);
+
+    let mut ffmpeg_err: Option<String> = None;
+    if probed_rate > 0 && probed_channels > 0 {
+        if let Some(ffmpeg) = find_binary("ffmpeg") {
+            let channels_u16 = probed_channels.min(u16::MAX as u32) as u16;
+            let rate_s = probed_rate.to_string();
+            let ch_s = channels_u16.to_string();
+
+            let mut cmd = Command::new(ffmpeg);
+            apply_hidden_window(&mut cmd);
+            let mut child = cmd
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args([
+                    "-map",
+                    "0:a:0",
+                    "-vn",
+                    "-f",
+                    "f32le",
+                    "-acodec",
+                    "pcm_f32le",
+                    "-ar",
+                    &rate_s,
+                    "-ac",
+                    &ch_s,
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("تعذر تشغيل ffmpeg: {e}"))?;
+
+            let mut stdout = child.stdout.take().ok_or("ffmpeg stdout unavailable")?;
+            let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = err_pipe.read_to_end(&mut buf);
+                    buf
+                })
+            });
+
+            let mut raw_bytes = Vec::new();
+            let read_res = stdout.read_to_end(&mut raw_bytes);
+            let exit_status = child
+                .wait()
+                .map_err(|e| format!("خطأ في إنهاء ffmpeg: {e}"))?;
+            let stderr_bytes = stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+
+            if read_res.is_ok() && exit_status.success() && raw_bytes.len() >= 4 {
+                let mut samples = f32_bytes_to_vec(raw_bytes);
+                let ch = channels_u16.max(1) as usize;
+                let aligned_len = (samples.len() / ch) * ch;
+                samples.truncate(aligned_len);
+                if !samples.is_empty() {
+                    return Ok(NativePcm {
+                        samples,
+                        sample_rate: probed_rate,
+                        channels: channels_u16,
+                    });
+                }
+            }
+
+            let msg = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+            if !msg.is_empty() {
+                ffmpeg_err = Some(msg);
+            }
+        }
+    }
+
+    match decode_with_symphonia_native(path) {
+        Ok(pcm) => Ok(pcm),
+        Err(sym_err) => {
+            if let Some(ff_msg) = ffmpeg_err {
+                Err(format!(
+                    "فشل تحويل الملف الصوتي عبر ffmpeg: {ff_msg} (fallback: {sym_err})"
+                ))
+            } else {
+                Err(sym_err)
+            }
+        }
+    }
+}
+
+fn decode_with_symphonia_native(path: &Path) -> Result<NativePcm, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -315,23 +426,36 @@ fn decode_with_symphonia_16k(path: &Path) -> Result<Vec<f32>, String> {
 
     let track = probed
         .format
-        .default_track()
+        .tracks()
+        .iter()
+        .find(|t| {
+            t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some()
+        })
+        .or_else(|| probed.format.default_track())
         .ok_or_else(|| "No audio track found".to_string())?;
     let track_id = track.id;
-    let src_rate = track.codec_params.sample_rate.unwrap_or(16000);
-    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1).max(1);
+    let mut src_rate = track.codec_params.sample_rate.unwrap_or(16000);
+    let mut channels = track
+        .codec_params
+        .channels
+        .map(|c| c.count())
+        .unwrap_or(1)
+        .max(1);
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| format!("Symphonia decoder error: {e}"))?;
 
-    let mut mono = Vec::new();
-    let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut interleaved = Vec::new();
+    let mut sample_buf: Option<(SampleBuffer<f32>, usize, usize)> = None;
+    let mut saw_decoded = false;
 
     loop {
         let packet = match probed.format.next_packet() {
             Ok(p) => p,
-            Err(SymphoniaError::IoError(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => {
+            Err(SymphoniaError::IoError(err))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
                 break;
             }
             Err(SymphoniaError::ResetRequired) => continue,
@@ -342,31 +466,66 @@ fn decode_with_symphonia_16k(path: &Path) -> Result<Vec<f32>, String> {
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                let buf = sample_buf.get_or_insert_with(|| {
-                    SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec())
-                });
-                buf.copy_interleaved_ref(decoded);
-                let slice = buf.samples();
-                if channels == 1 {
-                    mono.extend_from_slice(slice);
-                } else {
-                    for frame in slice.chunks_exact(channels) {
-                        let sum: f32 = frame.iter().sum();
-                        mono.push(sum / channels as f32);
+                let spec = *decoded.spec();
+                let decoded_ch = spec.channels.count().max(1);
+                if !saw_decoded {
+                    if spec.rate > 0 {
+                        src_rate = spec.rate;
                     }
+                    channels = decoded_ch;
+                    saw_decoded = true;
+                } else if decoded_ch != channels {
+                    // Skip mid-stream channel-layout anomalies to preserve framing.
+                    continue;
                 }
+
+                let cap = decoded.capacity();
+                let needs_realloc = match &sample_buf {
+                    Some((_, buf_cap, buf_ch)) => cap > *buf_cap || decoded_ch != *buf_ch,
+                    None => true,
+                };
+                if needs_realloc {
+                    sample_buf = Some((SampleBuffer::<f32>::new(cap as u64, spec), cap, decoded_ch));
+                }
+                let (buf, _, _) = sample_buf.as_mut().unwrap();
+                buf.copy_interleaved_ref(decoded);
+                interleaved.extend_from_slice(buf.samples());
             }
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(_) => break,
         }
     }
 
-    if src_rate == 16000 || mono.is_empty() {
+    let aligned_len = (interleaved.len() / channels) * channels;
+    interleaved.truncate(aligned_len);
+
+    Ok(NativePcm {
+        samples: interleaved,
+        sample_rate: src_rate,
+        channels: channels.min(u16::MAX as usize) as u16,
+    })
+}
+
+fn decode_with_symphonia_16k(path: &Path) -> Result<Vec<f32>, String> {
+    let native = decode_with_symphonia_native(path)?;
+    let channels = native.channels.max(1) as usize;
+
+    let mono = if channels == 1 {
+        native.samples
+    } else {
+        native
+            .samples
+            .chunks_exact(channels)
+            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+            .collect()
+    };
+
+    if native.sample_rate == 16000 || mono.is_empty() {
         return Ok(mono);
     }
 
     // Fast linear resampler to 16kHz
-    let ratio = src_rate as f64 / 16000.0;
+    let ratio = native.sample_rate as f64 / 16000.0;
     let out_len = ((mono.len() as f64) / ratio).floor() as usize;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {

@@ -8,6 +8,7 @@
 //! - Real-time segment streaming + Arabic UTF-8 BPE token-to-word timestamp alignment
 //! - Zero-leak cooperative cancellation via `AtomicBool` abort trampoline
 
+use crate::audio_dsp::{enhance_in_place, EnhanceParams};
 use crate::dialects::{build_prompt_with_keywords, get_dialect};
 use crate::logs::LogStore;
 use crate::media::decode_to_16k_mono_f32;
@@ -46,6 +47,10 @@ pub struct TranscribeOptions {
     pub cpu_threads: Option<usize>,
     #[serde(default = "default_true")]
     pub use_vad: bool,
+    /// Optional audio-enhancement chain (HPF → denoise → compressor → LUFS)
+    /// applied to the decoded PCM before Whisper sees it.
+    #[serde(default)]
+    pub enhance: Option<EnhanceParams>,
 }
 
 fn default_preset() -> String {
@@ -217,11 +222,7 @@ impl WhisperEngine {
         if let Ok(mut guard) = self.loaded.lock() {
             if let Some(prev) = guard.take() {
                 drop(prev);
-                logs.log(
-                    "Whisper",
-                    "INFO",
-                    "Unloaded Whisper model from RAM cleanly",
-                );
+                logs.log("Whisper", "INFO", "Unloaded Whisper model from RAM cleanly");
                 return true;
             }
         }
@@ -230,11 +231,7 @@ impl WhisperEngine {
 
     /// Called periodically by the idle watchdog to free RAM after inactivity.
     pub fn check_idle_unload(&self, logs: &LogStore) {
-        let timeout_mins = self
-            .auto_unload_minutes
-            .lock()
-            .map(|g| *g)
-            .unwrap_or(5);
+        let timeout_mins = self.auto_unload_minutes.lock().map(|g| *g).unwrap_or(5);
         if timeout_mins == 0 || self.is_busy() {
             return;
         }
@@ -242,7 +239,10 @@ impl WhisperEngine {
             .loaded
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|m| m.last_used.elapsed() >= Duration::from_secs(timeout_mins * 60)))
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|m| m.last_used.elapsed() >= Duration::from_secs(timeout_mins * 60))
+            })
             .unwrap_or(false);
 
         if should_unload {
@@ -293,8 +293,8 @@ impl WhisperEngine {
             }
         }
 
-        let entry = find_catalog_entry(model_id)
-            .ok_or_else(|| format!("نموذج غير معروف: {model_id}"))?;
+        let entry =
+            find_catalog_entry(model_id).ok_or_else(|| format!("نموذج غير معروف: {model_id}"))?;
         let path = model_file_path(models_dir, &entry);
         if !path.is_file() {
             return Err(format!(
@@ -307,7 +307,11 @@ impl WhisperEngine {
         logs.log(
             "Whisper",
             "INFO",
-            format!("Loading GGML model '{}' from {}...", model_id, path.display()),
+            format!(
+                "Loading GGML model '{}' from {}...",
+                model_id,
+                path.display()
+            ),
         );
 
         let mut ctx_params = WhisperContextParameters::default();
@@ -378,7 +382,7 @@ impl WhisperEngine {
             format!("Decoding '{}' to 16kHz mono f32 PCM...", opts.file_path),
         );
 
-        let pcm = decode_to_16k_mono_f32(media_path)?;
+        let mut pcm = decode_to_16k_mono_f32(media_path)?;
         if pcm.is_empty() {
             return Err("الملف الصوتي فارغ أو لا يحتوي على مسار صوتي قابل للقراءة".into());
         }
@@ -402,6 +406,45 @@ impl WhisperEngine {
             });
         }
 
+        if let Some(enhance_params) = &opts.enhance {
+            emit(TranscribeEvent::Status {
+                stage: "enhance".into(),
+                progress: 8.0,
+                message:
+                    "جاري تحسين جودة الصوت (ترشيح عالي التردد + تنقية الضوضاء + موازنة الصوت)..."
+                        .into(),
+            });
+            match enhance_in_place(&mut pcm, 16000, 1, enhance_params) {
+                Ok(report) => logs.log(
+                    "DSP",
+                    "INFO",
+                    format!(
+                        "Enhanced audio before transcription: LUFS {:.1} → {:.1}, peak {:.1} dBFS ({} ms)",
+                        report.input_lufs, report.output_lufs, report.peak_db, report.elapsed_ms
+                    ),
+                ),
+                Err(e) => logs.log("DSP", "WARN", format!("Audio enhancement skipped: {e}")),
+            };
+
+            if self.cancel_flag.load(Ordering::Relaxed) {
+                emit(TranscribeEvent::Cancelled {
+                    cues: Vec::new(),
+                    message: "تم إلغاء التفريغ".into(),
+                });
+                return Ok(TranscriptionResult {
+                    model_id: opts.model_id.clone(),
+                    dialect_id: opts.dialect_id.clone(),
+                    preset: opts.preset.clone(),
+                    duration: audio_duration,
+                    elapsed_seconds: t_start.elapsed().as_secs_f64(),
+                    rtf: 0.0,
+                    cues: Vec::new(),
+                    total_cues: 0,
+                    cancelled: true,
+                });
+            }
+        }
+
         emit(TranscribeEvent::Status {
             stage: "model".into(),
             progress: 12.0,
@@ -413,11 +456,8 @@ impl WhisperEngine {
             .create_state()
             .map_err(|e| format!("فشل تهيئة حالة Whisper: {e}"))?;
 
-        let prompt = build_prompt_with_keywords(
-            &opts.dialect_id,
-            &opts.custom_prompt,
-            &opts.extra_keywords,
-        );
+        let prompt =
+            build_prompt_with_keywords(&opts.dialect_id, &opts.custom_prompt, &opts.extra_keywords);
         let dialect = get_dialect(&opts.dialect_id);
 
         let physical = num_cpus::get_physical().max(1);
@@ -476,7 +516,11 @@ impl WhisperEngine {
             vad_params.set_speech_pad(80);
             params.set_vad_params(vad_params);
             params.enable_vad(true);
-            logs.log("Whisper", "INFO", "Native Silero VAD enabled (min_silence=450ms)");
+            logs.log(
+                "Whisper",
+                "INFO",
+                "Native Silero VAD enabled (min_silence=450ms)",
+            );
         } else if opts.use_vad {
             logs.log(
                 "Whisper",
@@ -675,26 +719,24 @@ fn extract_words_from_segment(
     let mut cur_start: Option<f64> = None;
     let mut cur_end: f64 = seg_start;
 
-    let flush_word = |bytes: &mut Vec<u8>,
-                      start: &mut Option<f64>,
-                      end: f64,
-                      out: &mut Vec<WordTimestamp>| {
-        if bytes.is_empty() {
-            return;
-        }
-        let s = String::from_utf8_lossy(bytes).trim().to_string();
-        bytes.clear();
-        if !s.is_empty() {
-            let st = start.unwrap_or(seg_start).clamp(0.0, seg_end);
-            let en = end.max(st + 0.04);
-            out.push(WordTimestamp {
-                word: s,
-                start: st,
-                end: en,
-            });
-        }
-        *start = None;
-    };
+    let flush_word =
+        |bytes: &mut Vec<u8>, start: &mut Option<f64>, end: f64, out: &mut Vec<WordTimestamp>| {
+            if bytes.is_empty() {
+                return;
+            }
+            let s = String::from_utf8_lossy(bytes).trim().to_string();
+            bytes.clear();
+            if !s.is_empty() {
+                let st = start.unwrap_or(seg_start).clamp(0.0, seg_end);
+                let en = end.max(st + 0.04);
+                out.push(WordTimestamp {
+                    word: s,
+                    start: st,
+                    end: en,
+                });
+            }
+            *start = None;
+        };
 
     for idx in 0..n {
         let Some(tok) = seg.get_token(idx) else {
