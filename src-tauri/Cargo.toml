@@ -1,6 +1,6 @@
 [package]
 name = "subcraft"
-version = "1.3.0"
+version = "1.4.0"
 description = "SubCraft — 100% Local Arabic Dialect Subtitle Studio powered by Pure Rust & whisper.cpp"
 authors = ["SubCraft"]
 edition = "2021"
