@@ -24,6 +24,7 @@ use crate::tts::{
     previews_dir, synthesize_to_wav_blocking, takes_dir, takes_root_dir, TtsCatalogResponse,
     TtsDownloadEvent, TtsDownloadManager, TtsSynthesizeOptions, TtsSynthesizeResult,
 };
+use crate::tts_berrah::BerrahEngine;
 use crate::tts_chatterbox::ChatterboxEngine;
 use crate::tts_kokoro::KokoroEngine;
 use crate::tts_neutts::NeuTtsEngine;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub downloads: Arc<DownloadManager>,
     pub tts_downloads: Arc<TtsDownloadManager>,
     pub supertonic: Arc<SupertonicEngine>,
+    pub berrah: Arc<BerrahEngine>,
     pub chatterbox: Arc<ChatterboxEngine>,
     pub kokoro: Arc<KokoroEngine>,
     pub pocket: Arc<PocketEngine>,
@@ -417,6 +419,7 @@ pub async fn tts_delete_engine(
 ) -> Result<(), String> {
     let tts_dir = state.tts_dir.clone();
     let supertonic = Arc::clone(&state.supertonic);
+    let berrah = Arc::clone(&state.berrah);
     let chatterbox = Arc::clone(&state.chatterbox);
     let kokoro = Arc::clone(&state.kokoro);
     let pocket = Arc::clone(&state.pocket);
@@ -429,6 +432,7 @@ pub async fn tts_delete_engine(
             &tts_dir,
             &id_clone,
             &supertonic,
+            &berrah,
             &chatterbox,
             &kokoro,
             &pocket,
@@ -548,6 +552,7 @@ pub async fn tts_synthesize_preview(
     let db = Arc::clone(&state.db);
     let media_server = Arc::clone(&state.media_server);
     let supertonic = Arc::clone(&state.supertonic);
+    let berrah = Arc::clone(&state.berrah);
     let chatterbox = Arc::clone(&state.chatterbox);
     let kokoro = Arc::clone(&state.kokoro);
     let pocket = Arc::clone(&state.pocket);
@@ -568,6 +573,7 @@ pub async fn tts_synthesize_preview(
         let mut res = synthesize_to_wav_blocking(
             &tts_dir,
             &supertonic,
+            &berrah,
             &chatterbox,
             &kokoro,
             &pocket,
@@ -834,6 +840,7 @@ pub async fn tts_export_audio(
     let logs = Arc::clone(&state.logs);
     let db = Arc::clone(&state.db);
     let supertonic = Arc::clone(&state.supertonic);
+    let berrah = Arc::clone(&state.berrah);
     let chatterbox = Arc::clone(&state.chatterbox);
     let kokoro = Arc::clone(&state.kokoro);
     let pocket = Arc::clone(&state.pocket);
@@ -846,6 +853,7 @@ pub async fn tts_export_audio(
         let res = synthesize_to_wav_blocking(
             &tts_dir,
             &supertonic,
+            &berrah,
             &chatterbox,
             &kokoro,
             &pocket,

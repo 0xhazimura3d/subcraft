@@ -118,6 +118,14 @@
     { id: 'disgusted', en: 'Disgusted', ar: 'مشمئز' },
   ];
 
+  const BERRAH_TONE_OPTIONS: Array<{ id: string; en: string; ar: string }> = [
+    { id: 'neutral', en: 'Default', ar: 'طبيعي' },
+    { id: 'quiet', en: 'Quiet', ar: 'هادئ' },
+    { id: 'loud', en: 'Loud', ar: 'مرتفع' },
+    { id: 'high-pitched', en: 'High-pitched', ar: 'نبرة حادة' },
+    { id: 'low-pitched', en: 'Low-pitched', ar: 'نبرة غليظة' },
+  ];
+
   $effect(() => {
     if (studio.currentView === 'tts' && !studio.ttsCatalog) {
       void studio.refreshTtsCatalog();
@@ -140,6 +148,7 @@
   });
 
   const isSupertonic = $derived(studio.ttsSettings.engineId === 'supertonic');
+  const isBerrah = $derived(studio.ttsSettings.engineId === 'berrah');
   const isChatterbox = $derived(studio.ttsSettings.engineId === 'chatterbox');
   const isKokoro = $derived(studio.ttsSettings.engineId === 'kokoro');
   const isPocket = $derived(studio.ttsSettings.engineId === 'pocket');
@@ -147,9 +156,16 @@
   const isOrpheus = $derived(studio.ttsSettings.engineId === 'orpheus');
   const isNeuTts = $derived(studio.ttsSettings.engineId === 'neutts');
   const isPackEngine = $derived(
-    isSupertonic || isChatterbox || isKokoro || isPocket || isQwen3 || isOrpheus || isNeuTts
+    isSupertonic ||
+      isBerrah ||
+      isChatterbox ||
+      isKokoro ||
+      isPocket ||
+      isQwen3 ||
+      isOrpheus ||
+      isNeuTts
   );
-  const isVoiceCloneEngine = $derived(isChatterbox || isPocket);
+  const isVoiceCloneEngine = $derived(isBerrah || isChatterbox || isPocket);
   const isMultilingualEngine = $derived(isSupertonic || isChatterbox || isQwen3);
 
   const availableLangs = $derived.by(() => {
@@ -230,6 +246,12 @@
   });
 
   function insertSampleText() {
+    if (isBerrah) {
+      studio.setTtsText(
+        'البارح كان عندي un rendez-vous مع le médecin، ووصلت معطلة حيت الطريق كانت عامرة. إيوا صافي، غدا نتلاقاو ف القهوة ونهضرو على هادشي.'
+      );
+      return;
+    }
     const lang = isMultilingualEngine
       ? studio.ttsSettings.language
       : (selectedVoice?.languageCode ?? (studio.isEnglish ? 'en' : 'ar'));
@@ -262,6 +284,7 @@
     ]),
     orpheus: new Set(['[Laughter]', '[Chuckle]', '[Sigh]', '[Gasp]', '[Cough]', '[Yawn]']),
     chatterbox: new Set(['[Whispering]', '[Laughter]', '[Chuckle]', '[Sigh]', '[Gasp]', '[Cough]']),
+    berrah: new Set(['[Whispering]', '[Calm]', '[Shouting]', '[Angry]', '[Excited]']),
   };
 
   function isTagNativeForActiveEngine(tag: string): boolean {
@@ -343,6 +366,8 @@
     switch (id) {
       case 'supertonic':
         return 'Supertonic 3';
+      case 'berrah':
+        return 'Berrah';
       case 'chatterbox':
         return 'Chatterbox';
       case 'qwen3':
@@ -583,7 +608,7 @@
             <div class="space-y-2">
               <div class="flex items-center justify-between">
                 <span class="font-medium text-ink-light-secondary dark:text-ink-secondary">
-                  {isChatterbox
+                  {isBerrah || isChatterbox
                     ? studio.isEnglish
                       ? 'Voice clone sample'
                       : 'عينة استنساخ الصوت واللهجة'
@@ -615,18 +640,24 @@
                     <div class="font-medium text-ink-light dark:text-ink truncate">
                       {#if studio.ttsSettings.referenceAudioPath}
                         <bdi>{basenameOf(studio.ttsSettings.referenceAudioPath)}</bdi>
+                      {:else if isBerrah}
+                        {studio.isEnglish ? 'Auto-generated Darija voice' : 'صوت دارجة تلقائي'}
                       {:else}
                         {studio.isEnglish ? 'Built-in default voice' : 'الصوت الافتراضي المدمج'}
                       {/if}
                     </div>
                     <div class="text-xs text-ink-light-muted dark:text-ink-muted">
-                      {isChatterbox
+                      {isBerrah
                         ? studio.isEnglish
-                          ? 'Pick a 5–15s clip to clone any speaker or Arabic dialect'
-                          : 'اختر مقطعاً (5–15 ثانية) لاستنساخ نبرة أو لهجة أي متحدث'
-                        : studio.isEnglish
-                          ? 'Pick a 5–15s clean clip to clone any English voice'
-                          : 'اختر مقطعاً واضحاً (5–15 ثانية) لاستنساخ أي صوت إنجليزي'}
+                          ? 'Optional: pick a 5–15s clip to keep a consistent speaker voice'
+                          : 'اختياري: اختر مقطعاً (5–15 ثانية) لتثبيت أو استنساخ صوت متحدث محدد'
+                        : isChatterbox
+                          ? studio.isEnglish
+                            ? 'Pick a 5–15s clip to clone any speaker or Arabic dialect'
+                            : 'اختر مقطعاً (5–15 ثانية) لاستنساخ نبرة أو لهجة أي متحدث'
+                          : studio.isEnglish
+                            ? 'Pick a 5–15s clean clip to clone any English voice'
+                            : 'اختر مقطعاً واضحاً (5–15 ثانية) لاستنساخ أي صوت إنجليزي'}
                     </div>
                   </div>
                 </div>
@@ -749,6 +780,34 @@
             </div>
           {/if}
 
+          <!-- Berrah Tone Control Selector -->
+          {#if isBerrah}
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-medium text-ink-light-secondary dark:text-ink-secondary">
+                  {studio.isEnglish ? 'Delivery tone' : 'نبرة الأداء'}
+                </span>
+                <bdi dir="ltr" class="font-mono text-xs uppercase text-brand-700 dark:text-brand-400">
+                  {studio.ttsSettings.emotion ?? 'neutral'}
+                </bdi>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                {#each BERRAH_TONE_OPTIONS as toneOpt (toneOpt.id)}
+                  {@const isSel = (studio.ttsSettings.emotion ?? 'neutral') === toneOpt.id}
+                  <button
+                    type="button"
+                    onclick={() => studio.updateTtsSettings({ emotion: toneOpt.id })}
+                    class="h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors duration-150 {isSel
+                      ? 'border-brand-600/50 dark:border-brand-500/50 bg-brand-500/14 text-brand-700 dark:text-brand-400'
+                      : 'border-studio-light-border dark:border-studio-border bg-studio-light-bg dark:bg-studio-panel text-ink-light-secondary dark:text-ink-secondary hover:border-brand-500/40 hover:text-ink-light dark:hover:text-ink'}"
+                  >
+                    {studio.isEnglish ? toneOpt.en : toneOpt.ar}
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
           <!-- NeuTTS-2E 7-Emotion Selector -->
           {#if isNeuTts}
             <div class="space-y-2">
@@ -817,11 +876,17 @@
               />
             </div>
 
-            {#if isSupertonic}
+            {#if isSupertonic || isBerrah}
               <div class="pt-3 border-t border-studio-light-border dark:border-studio-border space-y-2">
                 <div class="flex items-center justify-between">
                   <label for="tts-p-steps" class="font-medium text-ink-light dark:text-ink">
-                    {studio.isEnglish ? 'Quality steps' : 'خطوات النقاء'}
+                    {isBerrah
+                      ? studio.isEnglish
+                        ? 'Diffusion steps'
+                        : 'خطوات التوليد'
+                      : studio.isEnglish
+                        ? 'Quality steps'
+                        : 'خطوات النقاء'}
                   </label>
                   <bdi dir="ltr" class="font-mono text-xs tabular-nums font-medium text-brand-700 dark:text-brand-400">
                     {studio.ttsSettings.qualitySteps}
@@ -829,38 +894,50 @@
                 </div>
                 <RangeSlider
                   id="tts-p-steps"
-                  min={3}
-                  max={15}
+                  min={isBerrah ? 4 : 3}
+                  max={isBerrah ? 20 : 15}
                   step={1}
                   value={studio.ttsSettings.qualitySteps}
                   oninput={(v) => studio.updateTtsSettings({ qualitySteps: v })}
                 />
                 <p class="text-xs text-ink-light-muted dark:text-ink-muted">
-                  {studio.isEnglish
-                    ? '5 fastest · 8 balanced · 12–15 highest clarity'
-                    : '5 أسرع · 8 متوازن · 12–15 أعلى نقاء'}
+                  {isBerrah
+                    ? studio.isEnglish
+                      ? '6 faster · 10 recommended · 15–20 highest detail'
+                      : '6 أسرع · 10 موصى به · 15–20 أعلى تفاصيل'
+                    : studio.isEnglish
+                      ? '5 fastest · 8 balanced · 12–15 highest clarity'
+                      : '5 أسرع · 8 متوازن · 12–15 أعلى نقاء'}
                 </p>
               </div>
-            {:else if !isKokoro}
+            {/if}
+
+            {#if !isSupertonic && !isKokoro}
               <div class="pt-3 border-t border-studio-light-border dark:border-studio-border space-y-2">
                 <div class="flex items-center justify-between">
                   <label for="tts-p-noise" class="font-medium text-ink-light dark:text-ink">
-                    {isChatterbox
+                    {isBerrah
                       ? studio.isEnglish
-                        ? 'Emotion exaggeration'
-                        : 'شدة التعبير العاطفي'
-                      : isPocket || isQwen3 || isOrpheus || isNeuTts
+                        ? 'CFG guidance'
+                        : 'قوة التوجيه (CFG)'
+                      : isChatterbox
                         ? studio.isEnglish
-                          ? 'Sampling temperature'
-                          : 'درجة التنوع الصوتي'
-                        : studio.isEnglish
-                          ? 'Expressiveness'
-                          : 'الحيوية والتعبير'}
+                          ? 'Emotion exaggeration'
+                          : 'شدة التعبير العاطفي'
+                        : isPocket || isQwen3 || isOrpheus || isNeuTts
+                          ? studio.isEnglish
+                            ? 'Sampling temperature'
+                            : 'درجة التنوع الصوتي'
+                          : studio.isEnglish
+                            ? 'Expressiveness'
+                            : 'الحيوية والتعبير'}
                   </label>
                   <bdi dir="ltr" class="font-mono text-xs tabular-nums font-medium text-brand-700 dark:text-brand-400">
-                    {isChatterbox || isPocket || isQwen3 || isOrpheus || isNeuTts
-                      ? studio.ttsSettings.noiseScale.toFixed(2)
-                      : `${Math.round(studio.ttsSettings.noiseScale * 100)}%`}
+                    {isBerrah
+                      ? (1.0 + studio.ttsSettings.noiseScale * 2.0).toFixed(2)
+                      : isChatterbox || isPocket || isQwen3 || isOrpheus || isNeuTts
+                        ? studio.ttsSettings.noiseScale.toFixed(2)
+                        : `${Math.round(studio.ttsSettings.noiseScale * 100)}%`}
                   </bdi>
                 </div>
                 <RangeSlider
@@ -871,7 +948,13 @@
                   value={studio.ttsSettings.noiseScale}
                   oninput={(v) => studio.updateTtsSettings({ noiseScale: v })}
                 />
-                {#if isChatterbox}
+                {#if isBerrah}
+                  <p class="text-xs text-ink-light-muted dark:text-ink-muted">
+                    {studio.isEnglish
+                      ? '1.50 diverse · 2.00 recommended · 2.50+ stricter prompt match'
+                      : '1.50 تنوع أكبر · 2.00 موصى به · 2.50+ التزام أدق بالنص'}
+                  </p>
+                {:else if isChatterbox}
                   <p class="text-xs text-ink-light-muted dark:text-ink-muted">
                     {studio.isEnglish
                       ? '0.30 calm · 0.50 natural · 0.75+ expressive'
@@ -1246,7 +1329,11 @@
               <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div class="space-y-1">
                   <div class="font-medium text-ink-light dark:text-ink">
-                    {#if isChatterbox}
+                    {#if isBerrah}
+                      {studio.isEnglish
+                        ? 'Download Berrah — Moroccan Darija (VoxCPM2 2B · 48 kHz · Voice Cloning)'
+                        : 'تحميل نموذج برّاح للدارجة المغربية (VoxCPM2 2B · 48 kHz · استنساخ صوتي)'}
+                    {:else if isChatterbox}
                       {studio.isEnglish
                         ? 'Download Chatterbox Multilingual (0.5B Q4 ONNX · 24 kHz · Arabic & Voice Cloning)'
                         : 'تحميل Chatterbox Multilingual المحلي (24 kHz · عربي واستنساخ الأصوات واللهجات)'}
@@ -1277,7 +1364,11 @@
                     {/if}
                   </div>
                   <p class="text-xs text-ink-light-secondary dark:text-ink-secondary leading-[1.6]">
-                    {#if isChatterbox}
+                    {#if isBerrah}
+                      {studio.isEnglish
+                        ? 'One-time 9.10 GB VoxCPM2 checkpoint (kuln4/berrah) fine-tuned for conversational Moroccan Darija with French code-switching, 48 kHz audio, tone control, and zero-shot voice cloning'
+                        : 'تحميل لمرة واحدة بحجم 9.10 GB لنموذج kuln4/berrah (VoxCPM2 2B) المدرّب على الدارجة المغربية مع الفرنسية بجودة 48 kHz مع التحكم بالنبرة واستنساخ الصوت'}
+                    {:else if isChatterbox}
                       {studio.isEnglish
                         ? 'One-time 1.56 GB Q4 ONNX download supporting 23 languages, emotion exaggeration, and zero-shot voice cloning from any audio clip'
                         : 'تحميل لمرة واحدة بحجم 1.56 GB يشمل نماذج ONNX Q4 لدعم العربية و22 لغة مع استنساخ أي صوت أو لهجة من عينة صوتية'}

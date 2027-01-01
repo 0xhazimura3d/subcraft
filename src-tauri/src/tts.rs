@@ -9,6 +9,11 @@
 
 use crate::audio_dsp::{enhance_in_place, EnhanceParams};
 use crate::db::TtsAudioVersion;
+use crate::tts_berrah::{
+    berrah_dir, berrah_voice_catalog, delete_berrah_files, install_berrah_assets,
+    is_berrah_installed, BerrahEngine, BERRAH_AVAILABLE_LANGS, BERRAH_ENGINE_ID,
+    BERRAH_SAMPLE_RATE,
+};
 use crate::tts_chatterbox::{
     chatterbox_dir, chatterbox_voice_catalog, delete_chatterbox_files, install_chatterbox_assets,
     is_chatterbox_installed, ChatterboxEngine, CHATTERBOX_AVAILABLE_LANGS, CHATTERBOX_ENGINE_ID,
@@ -343,6 +348,7 @@ fn platform_runtime_asset() -> Option<RuntimeAssetInfo> {
 pub fn voice_catalog() -> Vec<TtsVoiceEntry> {
     const BASE: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
     let mut all = supertonic_voice_catalog();
+    all.extend(berrah_voice_catalog());
     all.extend(chatterbox_voice_catalog());
     all.extend(qwen3_voice_catalog());
     all.extend(kokoro_voice_catalog());
@@ -562,6 +568,7 @@ pub fn inspect_tts_catalog(tts_dir: &Path) -> TtsCatalogResponse {
         None => (false, false, None),
     };
     let supertonic_installed = is_supertonic_installed(tts_dir);
+    let berrah_installed = is_berrah_installed(tts_dir);
     let chatterbox_installed = is_chatterbox_installed(tts_dir);
     let qwen3_installed = is_qwen3_installed(tts_dir);
     let kokoro_installed = is_kokoro_installed(tts_dir);
@@ -590,6 +597,29 @@ pub fn inspect_tts_catalog(tts_dir: &Path) -> TtsCatalogResponse {
                 .collect(),
             status_note: if supertonic_installed {
                 Some(supertonic_dir(tts_dir).to_string_lossy().to_string())
+            } else {
+                None
+            },
+        },
+        TtsEngineStatus {
+            id: BERRAH_ENGINE_ID.into(),
+            name_en: "Berrah — Moroccan Darija (VoxCPM2 2B)".into(),
+            name_ar: "برّاح — الدارجة المغربية (VoxCPM2 2B)".into(),
+            tagline_en: "48 kHz Moroccan Darija + French code-switching · Zero-shot voice cloning & tone control".into(),
+            tagline_ar: "جودة استوديو 48 kHz للدارجة المغربية مع الفرنسية · استنساخ صوتي وتحكم بالنبرة".into(),
+            supports_arabic: true,
+            supports_dialects: true,
+            supports_voice_cloning: true,
+            available: true,
+            installed: berrah_installed,
+            estimated_mb: 9099,
+            sample_rate: BERRAH_SAMPLE_RATE,
+            languages: BERRAH_AVAILABLE_LANGS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            status_note: if berrah_installed {
+                Some(berrah_dir(tts_dir).to_string_lossy().to_string())
             } else {
                 None
             },
@@ -767,6 +797,20 @@ pub fn inspect_tts_catalog(tts_dir: &Path) -> TtsCatalogResponse {
                 let size_bytes = std::fs::metadata(supertonic_style_path(tts_dir, &entry.onnx_filename))
                     .map(|m| m.len())
                     .unwrap_or(0);
+                TtsVoiceStatus {
+                    entry,
+                    downloaded,
+                    size_bytes,
+                }
+            } else if entry.engine_id == BERRAH_ENGINE_ID {
+                let downloaded = berrah_installed;
+                let size_bytes = if downloaded {
+                    std::fs::metadata(berrah_dir(tts_dir).join("model.safetensors"))
+                        .map(|m| m.len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 TtsVoiceStatus {
                     entry,
                     downloaded,
@@ -1077,6 +1121,25 @@ impl TtsDownloadManager {
                 let res = install_supertonic3_assets(tts_dir, &cancel_flag, &on_event).await;
                 self.unregister_active(SUPERTONIC_ENGINE_ID);
                 res
+            }
+            BERRAH_ENGINE_ID => {
+                if is_berrah_installed(tts_dir) {
+                    let _ = on_event.send(TtsDownloadEvent {
+                        item_id: BERRAH_ENGINE_ID.into(),
+                        phase: "completed".into(),
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        percent: 100.0,
+                        speed_bps: 0.0,
+                        eta_secs: Some(0.0),
+                        message: Some("محرك Berrah مثبت بالفعل".into()),
+                    });
+                    return Ok(berrah_dir(tts_dir));
+                }
+                let cancel_flag = self.register_active(BERRAH_ENGINE_ID)?;
+                let res = install_berrah_assets(tts_dir, &cancel_flag, &on_event).await;
+                self.unregister_active(BERRAH_ENGINE_ID);
+                res.map(|()| berrah_dir(tts_dir))
             }
             CHATTERBOX_ENGINE_ID => {
                 if is_chatterbox_installed(tts_dir) {
@@ -1603,6 +1666,7 @@ pub fn delete_engine_files(
     tts_dir: &Path,
     engine_id: &str,
     supertonic: &SupertonicEngine,
+    berrah: &BerrahEngine,
     chatterbox: &ChatterboxEngine,
     kokoro: &KokoroEngine,
     pocket: &PocketEngine,
@@ -1614,6 +1678,10 @@ pub fn delete_engine_files(
         SUPERTONIC_ENGINE_ID => {
             supertonic.unload();
             delete_supertonic_files(tts_dir)
+        }
+        BERRAH_ENGINE_ID => {
+            berrah.unload();
+            delete_berrah_files(tts_dir)
         }
         CHATTERBOX_ENGINE_ID => {
             chatterbox.unload();
@@ -1948,6 +2016,7 @@ fn sanitize_voice_config_json(cfg_path: &Path) -> Result<bool, String> {
 pub fn synthesize_to_wav_blocking(
     tts_dir: &Path,
     supertonic: &SupertonicEngine,
+    berrah: &BerrahEngine,
     chatterbox: &ChatterboxEngine,
     kokoro: &KokoroEngine,
     pocket: &PocketEngine,
@@ -1988,6 +2057,48 @@ pub fn synthesize_to_wav_blocking(
         )?;
         if samples.is_empty() {
             return Err("أنتج Supertonic 3 ملفاً صوتياً فارغاً".into());
+        }
+        let mut enhanced = false;
+        if let Some(ref enhance_params) = opts.enhance {
+            if enhance_in_place(&mut samples, sample_rate, 1, enhance_params).is_ok() {
+                enhanced = true;
+            }
+        }
+        write_wav_pcm16_atomic(output_path, &samples, sample_rate, 1)?;
+        let duration_secs = samples.len() as f64 / sample_rate.max(1) as f64;
+        return Ok(TtsSynthesizeResult {
+            output_path: output_path.to_string_lossy().to_string(),
+            media_url: None,
+            sample_rate,
+            channels: 1,
+            duration_secs: (duration_secs * 100.0).round() / 100.0,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+            enhanced,
+            version: None,
+        });
+    }
+
+    if engine_id == BERRAH_ENGINE_ID || entry.engine_id == BERRAH_ENGINE_ID {
+        let t0 = Instant::now();
+        let cfg_value = if opts.noise_scale.is_finite() {
+            (1.0 + opts.noise_scale * 2.0).clamp(1.0, 3.5)
+        } else {
+            2.0
+        };
+        let tone = opts.emotion.as_deref().unwrap_or("neutral");
+        let (mut samples, sample_rate) = berrah.synthesize_pcm(
+            tts_dir,
+            text,
+            opts.reference_audio_path.as_deref(),
+            tone,
+            cfg_value,
+            opts.quality_steps,
+            opts.speed,
+            opts.pitch_semitones,
+            opts.sentence_silence,
+        )?;
+        if samples.is_empty() {
+            return Err("أنتج Berrah ملفاً صوتياً فارغاً".into());
         }
         let mut enhanced = false;
         if let Some(ref enhance_params) = opts.enhance {

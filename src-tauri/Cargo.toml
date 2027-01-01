@@ -29,6 +29,8 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "half"] }
+voxcpm-rs = { version = "0.5", default-features = false, features = ["cpu"] }
+burn = { version = "0.20.1", default-features = false, features = ["std", "ndarray", "simd"] }
 half = "2"
 unicode-normalization = "0.1"
 
@@ -48,8 +50,8 @@ tauri-plugin-updater = "2"
 
 [features]
 default = []
-vulkan = ["whisper-rs/vulkan"]
-openblas = ["whisper-rs/openblas"]
+vulkan = ["whisper-rs/vulkan", "voxcpm-rs/wgpu", "burn/wgpu"]
+openblas = ["whisper-rs/openblas", "voxcpm-rs/cpu-blas", "burn/openblas"]
 
 [profile.dev.package.whisper-rs-sys]
 opt-level = 3

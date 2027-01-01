@@ -104,6 +104,7 @@ export interface ProjectExportRecord {
 export type ProjectType = 'subtitle' | 'tts';
 export type TtsEngineId =
   | 'supertonic'
+  | 'berrah'
   | 'chatterbox'
   | 'qwen3'
   | 'kokoro'

@@ -765,7 +765,9 @@ export class StudioState {
             ? parsed.ttsSettings.engineId
             : parsed.ttsSettings.voiceId?.startsWith('st3_')
               ? 'supertonic'
-              : DEFAULT_TTS_SETTINGS.engineId;
+              : parsed.ttsSettings.voiceId?.startsWith('berrah_')
+                ? 'berrah'
+                : DEFAULT_TTS_SETTINGS.engineId;
         this.ttsSettings = {
           engineId: loadedEngine,
           voiceId:
@@ -1022,19 +1024,21 @@ export class StudioState {
       engVoices[0]?.id ??
       (engineId === 'supertonic'
         ? 'st3_M1'
-        : engineId === 'chatterbox'
-          ? 'cb_default'
-          : engineId === 'kokoro'
-            ? 'kokoro_af_heart'
-            : engineId === 'pocket'
-              ? 'pocket_default'
-              : engineId === 'qwen3'
-                ? 'qwen3_ryan'
-                : engineId === 'orpheus'
-                  ? 'orpheus_tara'
-                  : engineId === 'neutts'
-                    ? 'neutts_emily'
-                    : 'ar_JO-kareem-medium');
+        : engineId === 'berrah'
+          ? 'berrah_default'
+          : engineId === 'chatterbox'
+            ? 'cb_default'
+            : engineId === 'kokoro'
+              ? 'kokoro_af_heart'
+              : engineId === 'pocket'
+                ? 'pocket_default'
+                : engineId === 'qwen3'
+                  ? 'qwen3_ryan'
+                  : engineId === 'orpheus'
+                    ? 'orpheus_tara'
+                    : engineId === 'neutts'
+                      ? 'neutts_emily'
+                      : 'ar_JO-kareem-medium');
     let nextLanguage = this.ttsSettings.language;
     if (eng && eng.languages.length > 0 && !eng.languages.includes(nextLanguage)) {
       nextLanguage = eng.languages.includes('ar')
@@ -1043,11 +1047,34 @@ export class StudioState {
           ? 'en'
           : eng.languages[0];
     }
+    const nextQualitySteps =
+      engineId === 'berrah' && this.ttsSettings.qualitySteps === DEFAULT_TTS_SETTINGS.qualitySteps
+        ? 10
+        : this.ttsSettings.qualitySteps;
+    const berrahTones = new Set(['neutral', 'quiet', 'loud', 'high-pitched', 'low-pitched']);
+    const neuttsEmotions = new Set([
+      'neutral',
+      'happy',
+      'sad',
+      'angry',
+      'surprised',
+      'fearful',
+      'disgusted',
+    ]);
+    const currentEmotion = this.ttsSettings.emotion ?? 'neutral';
+    const nextEmotion =
+      engineId === 'berrah' && !berrahTones.has(currentEmotion)
+        ? 'neutral'
+        : engineId === 'neutts' && !neuttsEmotions.has(currentEmotion)
+          ? 'neutral'
+          : currentEmotion;
     this.ttsSettings = {
       ...this.ttsSettings,
       engineId,
       voiceId: nextVoice,
       language: nextLanguage,
+      qualitySteps: nextQualitySteps,
+      emotion: nextEmotion,
     };
     this.ttsError = null;
     this.persistConfig();
@@ -1075,19 +1102,21 @@ export class StudioState {
       const label =
         engineId === 'supertonic'
           ? 'Supertonic 3'
-          : engineId === 'chatterbox'
-            ? 'Chatterbox Multilingual'
-            : engineId === 'kokoro'
-              ? 'Kokoro-82M'
-              : engineId === 'pocket'
-                ? 'Kyutai Pocket TTS'
-                : engineId === 'qwen3'
-                  ? 'Qwen3-TTS 0.6B'
-                  : engineId === 'orpheus'
-                    ? 'Orpheus 3B'
-                    : engineId === 'neutts'
-                      ? 'NeuTTS-2E'
-                      : engineId;
+          : engineId === 'berrah'
+            ? 'Berrah (Darija)'
+            : engineId === 'chatterbox'
+              ? 'Chatterbox Multilingual'
+              : engineId === 'kokoro'
+                ? 'Kokoro-82M'
+                : engineId === 'pocket'
+                  ? 'Kyutai Pocket TTS'
+                  : engineId === 'qwen3'
+                    ? 'Qwen3-TTS 0.6B'
+                    : engineId === 'orpheus'
+                      ? 'Orpheus 3B'
+                      : engineId === 'neutts'
+                        ? 'NeuTTS-2E'
+                        : engineId;
       this.pushToast(
         'success',
         this.isEnglish ? `${label} engine installed` : `تم تثبيت محرك ${label} بنجاح`
@@ -1513,19 +1542,21 @@ export class StudioState {
       p.engineId ||
       (p.voiceId?.startsWith('st3_')
         ? 'supertonic'
-        : p.voiceId?.startsWith('cb_')
-          ? 'chatterbox'
-          : p.voiceId?.startsWith('kokoro_')
-            ? 'kokoro'
-            : p.voiceId?.startsWith('pocket_')
-              ? 'pocket'
-              : p.voiceId?.startsWith('qwen3_')
-                ? 'qwen3'
-                : p.voiceId?.startsWith('orpheus_')
-                  ? 'orpheus'
-                  : p.voiceId?.startsWith('neutts_')
-                    ? 'neutts'
-                    : 'piper');
+        : p.voiceId?.startsWith('berrah_')
+          ? 'berrah'
+          : p.voiceId?.startsWith('cb_')
+            ? 'chatterbox'
+            : p.voiceId?.startsWith('kokoro_')
+              ? 'kokoro'
+              : p.voiceId?.startsWith('pocket_')
+                ? 'pocket'
+                : p.voiceId?.startsWith('qwen3_')
+                  ? 'qwen3'
+                  : p.voiceId?.startsWith('orpheus_')
+                    ? 'orpheus'
+                    : p.voiceId?.startsWith('neutts_')
+                      ? 'neutts'
+                      : 'piper');
     this.ttsText = p.text;
     this.ttsSettings = {
       engineId: inferredEngine,
@@ -2022,21 +2053,23 @@ export class StudioState {
           p?.engineId ||
           (p?.voiceId?.startsWith('st3_')
             ? 'supertonic'
-            : p?.voiceId?.startsWith('cb_')
-              ? 'chatterbox'
-              : p?.voiceId?.startsWith('kokoro_')
-                ? 'kokoro'
-                : p?.voiceId?.startsWith('pocket_')
-                  ? 'pocket'
-                  : p?.voiceId?.startsWith('qwen3_')
-                    ? 'qwen3'
-                    : p?.voiceId?.startsWith('orpheus_')
-                      ? 'orpheus'
-                      : p?.voiceId?.startsWith('neutts_')
-                        ? 'neutts'
-                        : p?.voiceId
-                          ? 'piper'
-                          : this.ttsSettings.engineId);
+            : p?.voiceId?.startsWith('berrah_')
+              ? 'berrah'
+              : p?.voiceId?.startsWith('cb_')
+                ? 'chatterbox'
+                : p?.voiceId?.startsWith('kokoro_')
+                  ? 'kokoro'
+                  : p?.voiceId?.startsWith('pocket_')
+                    ? 'pocket'
+                    : p?.voiceId?.startsWith('qwen3_')
+                      ? 'qwen3'
+                      : p?.voiceId?.startsWith('orpheus_')
+                        ? 'orpheus'
+                        : p?.voiceId?.startsWith('neutts_')
+                          ? 'neutts'
+                          : p?.voiceId
+                            ? 'piper'
+                            : this.ttsSettings.engineId);
         this.ttsSettings = {
           engineId: inferredEngine,
           voiceId: p?.voiceId || this.ttsSettings.voiceId,
@@ -2080,11 +2113,13 @@ export class StudioState {
             if (mediaUrl) {
               const restoredSampleRate =
                 this.ttsCatalog?.engines.find((e) => e.id === inferredEngine)?.sampleRate ??
-                (inferredEngine === 'supertonic'
-                  ? 44100
-                  : inferredEngine === 'piper'
-                    ? 22050
-                    : 24000);
+                (inferredEngine === 'berrah'
+                  ? 48000
+                  : inferredEngine === 'supertonic'
+                    ? 44100
+                    : inferredEngine === 'piper'
+                      ? 22050
+                      : 24000);
               this.ttsPreviewResult = {
                 outputPath: previewPath,
                 mediaUrl,

@@ -9,6 +9,7 @@ pub mod media_server;
 pub mod models;
 pub mod srt;
 pub mod tts;
+pub mod tts_berrah;
 pub mod tts_chatterbox;
 pub mod tts_kokoro;
 pub mod tts_neutts;
@@ -25,6 +26,7 @@ use crate::logs::LogStore;
 use crate::media_server::MediaServer;
 use crate::models::DownloadManager;
 use crate::tts::{cleanup_stale_previews, TtsDownloadManager};
+use crate::tts_berrah::BerrahEngine;
 use crate::tts_chatterbox::ChatterboxEngine;
 use crate::tts_kokoro::KokoroEngine;
 use crate::tts_neutts::NeuTtsEngine;
@@ -75,6 +77,7 @@ pub fn run() {
     let downloads = Arc::new(DownloadManager::default());
     let tts_downloads = Arc::new(TtsDownloadManager::default());
     let supertonic = Arc::new(SupertonicEngine::default());
+    let berrah = Arc::new(BerrahEngine::default());
     let chatterbox = Arc::new(ChatterboxEngine::default());
     let kokoro = Arc::new(KokoroEngine::default());
     let pocket = Arc::new(PocketEngine::default());
@@ -106,6 +109,7 @@ pub fn run() {
         downloads,
         tts_downloads,
         supertonic,
+        berrah,
         chatterbox,
         kokoro,
         pocket,
